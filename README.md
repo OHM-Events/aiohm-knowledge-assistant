@@ -38,6 +38,17 @@ The plugin is also listed on WordPress.org as AIOHM Knowledge Assistant.
 composer install --no-dev --optimize-autoloader
 ```
 
+## ShareAI data and deletion
+
+"Connect ShareAI" arrives in the next release after 3.0.0. This section describes what it stores and how to remove it.
+
+"Connect ShareAI" links a ShareAI account to one WordPress site with OAuth (authorization code and PKCE, public client, no shared secret).
+
+- **What the site stores:** encrypted access and refresh tokens, their expiry, the approved scopes, the ShareAI account name and identifier, the last billing stop ShareAI reported, and a daily question count. All of it lives in the site's own WordPress database (`aiohm_kb_shareai_connection`, `aiohm_kb_shareai_daily_usage`). Your ShareAI password never reaches the site.
+- **What the relay sees:** ShareAI returns to `https://www.ohm.events/wp-json/aiohm-kb/v1/shareai/relay` (OHM Events Agency, the maker of this plugin), which shows the destination site and sends the browser back to it with ShareAI's one-time code. The relay stores nothing and never sees a token. The code is useless without the PKCE verifier that stays on the site.
+- **How to delete it:** in WordPress, open AIOHM, then Settings, and click Disconnect on the ShareAI card. The plugin revokes the tokens at ShareAI and deletes them from the site. Deleting the plugin does the same. You can also remove the app from your ShareAI account at any time.
+- **Billing:** requests are charged to the connected ShareAI wallet at the model price plus a 10% builder markup for AIOHM, shown by ShareAI before approval. A pasted ShareAI API key carries no markup.
+
 ## Contributing
 
 Issues and pull requests are welcome. Please follow the WordPress coding standards.
