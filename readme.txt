@@ -350,11 +350,8 @@ Major update adds Groq ultra-fast AI inference and enhances model selection acro
 
 == Screenshots ==
 
-1. **Dashboard Overview** - Complete control center for AI assistant setup and management
-2. **Mirror Mode Configuration** - Set up your public chatbot with brand voice and personality
-3. **Muse Mode Settings** - Configure your private AI assistant for creative workflows
-4. **Knowledge Base Manager** - View, organize, and manage all indexed content
-5. **Brand Soul Questionnaire** - Define your unique voice and communication style
-6. **Public Chat Interface** - Clean, responsive chatbot for website visitors
-7. **Private Assistant Interface** - Full-featured AI assistant for authenticated users
-8. **Content Scanning** - Automatic indexing of posts, pages, and uploaded documents
+1. **Answers from your content** - The live preview answers a visitor question from the site's own pages
+2. **Connect ShareAI** - Connect your ShareAI account once, with the 10% builder markup shown up front
+3. **Scan your site** - Posts, pages, products and media files ready to index
+4. **Knowledge base manager** - Choose what is public and what stays private
+5. **Four-step setup** - From choosing an AI provider to adding the chat to your site
