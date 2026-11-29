@@ -106,67 +106,44 @@ $aiohm_qa_system_message = !empty($aiohm_saved_message)
        ); ?></label>
 						</div>
 						<?php
-						$aiohm_has_openai = ! empty( $aiohm_global_settings['openai_api_key'] )
-							|| ( function_exists( 'aiohm_kb_is_wp_ai_connector_configured' ) && aiohm_kb_is_wp_ai_connector_configured( 'openai' ) )
-							|| ! empty( get_option( 'connectors_ai_openai_api_key' ) )
-							|| ( defined( 'OPENAI_API_KEY' ) && OPENAI_API_KEY )
-							|| getenv( 'OPENAI_API_KEY' );
-
-						$aiohm_has_gemini = ! empty( $aiohm_global_settings['gemini_api_key'] )
-							|| ( function_exists( 'aiohm_kb_is_wp_ai_connector_configured' ) && aiohm_kb_is_wp_ai_connector_configured( 'gemini' ) )
-							|| ! empty( get_option( 'connectors_ai_google_api_key' ) )
-							|| ! empty( get_option( 'connectors_ai_gemini_api_key' ) )
-							|| ( defined( 'GOOGLE_API_KEY' ) && GOOGLE_API_KEY )
-							|| ( defined( 'GEMINI_API_KEY' ) && GEMINI_API_KEY )
-							|| getenv( 'GOOGLE_API_KEY' )
-							|| getenv( 'GEMINI_API_KEY' );
-
-						$aiohm_has_claude = ! empty( $aiohm_global_settings['claude_api_key'] )
-							|| ( function_exists( 'aiohm_kb_is_wp_ai_connector_configured' ) && aiohm_kb_is_wp_ai_connector_configured( 'claude' ) )
-							|| ! empty( get_option( 'connectors_ai_anthropic_api_key' ) )
-							|| ! empty( get_option( 'connectors_ai_claude_api_key' ) )
-							|| ( defined( 'ANTHROPIC_API_KEY' ) && ANTHROPIC_API_KEY )
-							|| ( defined( 'CLAUDE_API_KEY' ) && CLAUDE_API_KEY )
-							|| getenv( 'ANTHROPIC_API_KEY' )
-							|| getenv( 'CLAUDE_API_KEY' );
-
-						$aiohm_has_groq = ! empty( $aiohm_global_settings['groq_api_key'] );
-						$aiohm_has_shareai = ! empty( $aiohm_global_settings['shareai_api_key'] );
+						$aiohm_has_shareai         = aiohm_kb_shareai_available( $aiohm_global_settings );
+						$aiohm_has_gemini          = aiohm_kb_gemini_available( $aiohm_global_settings );
+						$aiohm_has_ollama          = aiohm_kb_ollama_available( $aiohm_global_settings );
+						$aiohm_shareai_model_value = aiohm_kb_default_model_for_provider( 'shareai', $aiohm_global_settings );
+						$aiohm_ollama_model_name   = $aiohm_global_settings['pro_features']['ollama_model'] ?? ( $aiohm_global_settings['private_llm_model'] ?? 'llama3.2:latest' );
+						$aiohm_selected_model      = (string) ( $aiohm_settings['ai_model'] ?? '' );
+						if ( '' === $aiohm_selected_model ) {
+							$aiohm_selected_model = aiohm_kb_default_model_for_provider(
+								aiohm_kb_resolve_ai_provider( $aiohm_global_settings['default_ai_provider'] ?? '', $aiohm_global_settings ),
+								$aiohm_global_settings
+							);
+						}
 						?>
 						<select id="ai_model_selector" name="aiohm_kb_settings[mirror_mode][ai_model]">
-							<?php if ($aiohm_has_openai): ?>
-								<option value="gpt-3.5-turbo" <?php selected(
-            $aiohm_settings["ai_model"] ?? "gpt-3.5-turbo",
-            "gpt-3.5-turbo",
-        ); ?>>OpenAI: GPT-3.5 Turbo (Fast & Reliable)</option>
-								<option value="gpt-4" <?php selected(
-            $aiohm_settings["ai_model"] ?? "",
-            "gpt-4",
-        ); ?>>OpenAI: GPT-4 (Advanced)</option>
+							<?php if ( $aiohm_has_shareai ) : ?>
+								<option value="<?php echo esc_attr( $aiohm_shareai_model_value ); ?>" <?php selected( $aiohm_selected_model, $aiohm_shareai_model_value ); ?>>
+									<?php
+									/* translators: %s: ShareAI model ID */
+									echo esc_html( sprintf( __( 'ShareAI: %s', 'aiohm-knowledge-assistant' ), substr( $aiohm_shareai_model_value, strlen( 'shareai-' ) ) ) );
+									?>
+								</option>
 							<?php endif; ?>
-							<?php if ($aiohm_has_gemini): ?>
-								<option value="gemini-pro" <?php selected(
-            $aiohm_settings["ai_model"] ?? "",
-            "gemini-pro",
-        ); ?>>Google: Gemini Pro</option>
+							<?php if ( $aiohm_has_gemini ) : ?>
+								<option value="gemini-pro" <?php selected( $aiohm_selected_model, 'gemini-pro' ); ?>><?php esc_html_e( 'Google: Gemini Pro', 'aiohm-knowledge-assistant' ); ?></option>
 							<?php endif; ?>
-							<?php if ($aiohm_has_claude): ?>
-								<option value="claude-3-sonnet" <?php selected(
-            $aiohm_settings["ai_model"] ?? "",
-            "claude-3-sonnet",
-        ); ?>>Anthropic: Claude 3 Sonnet</option>
+							<?php if ( $aiohm_has_ollama ) : ?>
+								<option value="ollama" <?php selected( $aiohm_selected_model, 'ollama' ); ?>>
+									<?php
+									/* translators: %s: Ollama model name */
+									echo esc_html( sprintf( __( 'Ollama: %s', 'aiohm-knowledge-assistant' ), $aiohm_ollama_model_name ) );
+									?>
+								</option>
 							<?php endif; ?>
-							<?php if ($aiohm_has_groq): ?>
-								<option value="groq-llama-3.3-70b-versatile" <?php selected(
-            $aiohm_settings["ai_model"] ?? "",
-            "groq-llama-3.3-70b-versatile",
-        ); ?>>Groq: Llama 3.3 70B (Ultra-Fast)</option>
+							<?php if ( aiohm_kb_wp_connector_provider_available( 'openai' ) ) : ?>
+								<option value="wp-openai" <?php selected( $aiohm_selected_model, 'wp-openai' ); ?>><?php esc_html_e( 'OpenAI (WordPress Connectors)', 'aiohm-knowledge-assistant' ); ?></option>
 							<?php endif; ?>
-							<?php if ($aiohm_has_shareai): ?>
-								<option value="shareai-llama4:17b-scout-16e-instruct-fp16" <?php selected(
-            $aiohm_settings["ai_model"] ?? "",
-            "shareai-llama4:17b-scout-16e-instruct-fp16",
-        ); ?>>ShareAI</option>
+							<?php if ( aiohm_kb_wp_connector_provider_available( 'anthropic' ) ) : ?>
+								<option value="wp-anthropic" <?php selected( $aiohm_selected_model, 'wp-anthropic' ); ?>><?php esc_html_e( 'Anthropic Claude (WordPress Connectors)', 'aiohm-knowledge-assistant' ); ?></option>
 							<?php endif; ?>
 						</select>
 						<p class="description"><?php esc_html_e(

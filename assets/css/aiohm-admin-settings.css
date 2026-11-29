@@ -736,3 +736,32 @@
 		font-weight: 600;
 		padding: 8px 16px;
 	}
+
+/* Run on ShareAI card (2026-11-19) */
+.aiohm-shareai-connect { margin: 16px 0 24px; }
+.aiohm-shareai-connect__head { display: flex; align-items: flex-start; gap: 16px; }
+.aiohm-shareai-connect__head h2 { margin: 0 0 4px; font-size: 18px; color: #193f10; letter-spacing: 0; }
+.aiohm-shareai-connect__head > div { flex: 1; min-width: 0; }
+/* Official ShareAI icon: its own corners, never cropped or rounded (shareai.now/brand-guidance). */
+.aiohm-shareai-connect__icon { display: block; width: 40px; height: 40px; flex-shrink: 0; }
+.aiohm-shareai-connect__status { flex-shrink: 0; font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: #ebebeb; color: #444; white-space: nowrap; }
+.aiohm-shareai-connect__status.is-on { background: #e4efe0; color: #193f10; }
+.aiohm-shareai-connect__status.is-off { background: #fbe9e7; color: #8a1f11; }
+.aiohm-shareai-connect__facts { margin: 16px 0; padding-left: 20px; list-style: disc; line-height: 1.6; }
+.aiohm-shareai-connect__warn { color: #8a1f11; }
+.aiohm-shareai-connect__stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin: 16px 0; }
+.aiohm-shareai-connect__stats > div { border: 1px solid #ddd; border-radius: 8px; padding: 10px 12px; }
+.aiohm-shareai-connect__stats dt { font-size: 11px; font-weight: 700; text-transform: uppercase; color: #666; }
+.aiohm-shareai-connect__stats dd { margin: 4px 0 0; font-weight: 600; overflow-wrap: anywhere; }
+.aiohm-shareai-connect__form label { display: block; font-weight: 600; margin-bottom: 4px; }
+.aiohm-shareai-connect__form select, .aiohm-shareai-connect__form input[type=number] { max-width: 420px; width: 100%; }
+.aiohm-shareai-connect__form .description { display: block; margin-top: 4px; }
+.aiohm-shareai-connect__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* ShareAI's button pattern, same spec as the AIOHM platform's ShareAI buttons:
+   white surface, warm border, official 32px icon beside the label, 50px tall, visible focus. */
+.aiohm-shareai-btn-official { display: inline-flex; align-items: center; justify-content: center; gap: 16px; min-height: 50px; box-sizing: border-box; padding: 9px 20px 9px 16px; border: 1px solid #e2d9cc; border-radius: 9px; background: #fff; color: #24201a; box-shadow: 0 3px 12px rgba(0, 0, 0, .067); font-size: 14px; font-weight: 650; line-height: 1.3; letter-spacing: 0; text-decoration: none; transition: border-color .15s ease, box-shadow .15s ease; }
+.aiohm-shareai-btn-official:hover { border-color: #ffb07a; color: #24201a; box-shadow: 0 4px 14px rgba(0, 0, 0, .12); }
+.aiohm-shareai-btn-official:focus-visible { outline: 2px solid #ff9a4c; outline-offset: 2px; color: #24201a; box-shadow: none; }
+.aiohm-shareai-btn-official img { display: block; flex-shrink: 0; width: 32px; height: 32px; }
+@media (prefers-reduced-motion: reduce) { .aiohm-shareai-btn-official { transition: none; } }
+.aiohm-shareai-connect__disconnect { color: #8a1f11 !important; }

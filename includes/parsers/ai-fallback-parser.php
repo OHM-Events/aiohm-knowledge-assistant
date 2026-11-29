@@ -63,38 +63,11 @@ class AIOHM_AI_Fallback_Parser extends AIOHM_Abstract_Parser {
 	private function is_ai_available() {
 		$settings = AIOHM_KB_Assistant::get_settings();
 
-		// Check if any AI provider is configured
-		$providers = array( 'openai_api_key', 'gemini_api_key', 'claude_api_key' );
-		foreach ( $providers as $provider ) {
-			if ( ! empty( $settings[ $provider ] ) ) {
+		// Check if any supported AI provider (ShareAI, Gemini, Ollama) is set up.
+		foreach ( aiohm_kb_ai_provider_ids() as $provider ) {
+			if ( aiohm_kb_ai_provider_available( $provider, $settings ) ) {
 				return true;
 			}
-		}
-
-		if ( function_exists( 'aiohm_kb_is_wp_ai_connector_configured' ) ) {
-			if ( aiohm_kb_is_wp_ai_connector_configured( 'openai' ) ||
-				 aiohm_kb_is_wp_ai_connector_configured( 'gemini' ) ||
-				 aiohm_kb_is_wp_ai_connector_configured( 'claude' ) ) {
-				return true;
-			}
-		}
-
-		if ( ! empty( get_option( 'connectors_ai_openai_api_key' ) ) ||
-			 ! empty( get_option( 'connectors_ai_google_api_key' ) ) ||
-			 ! empty( get_option( 'connectors_ai_gemini_api_key' ) ) ||
-			 ! empty( get_option( 'connectors_ai_anthropic_api_key' ) ) ||
-			 ! empty( get_option( 'connectors_ai_claude_api_key' ) ) ||
-			 ( defined( 'OPENAI_API_KEY' ) && OPENAI_API_KEY ) ||
-			 ( defined( 'GOOGLE_API_KEY' ) && GOOGLE_API_KEY ) ||
-			 ( defined( 'GEMINI_API_KEY' ) && GEMINI_API_KEY ) ||
-			 ( defined( 'ANTHROPIC_API_KEY' ) && ANTHROPIC_API_KEY ) ||
-			 ( defined( 'CLAUDE_API_KEY' ) && CLAUDE_API_KEY ) ||
-			 getenv( 'OPENAI_API_KEY' ) ||
-			 getenv( 'GOOGLE_API_KEY' ) ||
-			 getenv( 'GEMINI_API_KEY' ) ||
-			 getenv( 'ANTHROPIC_API_KEY' ) ||
-			 getenv( 'CLAUDE_API_KEY' ) ) {
-			return true;
 		}
 
 		return false;
@@ -468,7 +441,11 @@ class AIOHM_AI_Fallback_Parser extends AIOHM_Abstract_Parser {
 		try {
 			$system_message = 'You are an expert document parser. Extract clean, readable text content from the provided document data. Remove any metadata, formatting artifacts, or technical gibberish. Return only the meaningful text content.';
 
-			$response = $this->ai_client->get_chat_completion( $system_message, $prompt, 0.3 );
+			$settings = AIOHM_KB_Assistant::get_settings();
+			$provider = $this->get_active_provider( $settings );
+			$model    = '' !== $provider ? aiohm_kb_default_model_for_provider( $provider, $settings ) : '';
+
+			$response = $this->ai_client->get_chat_completion( $system_message, $prompt, 0.3, $model );
 
 			if ( empty( $response ) ) {
 				throw new Exception( 'AI client returned empty response' );
@@ -544,6 +521,26 @@ class AIOHM_AI_Fallback_Parser extends AIOHM_Abstract_Parser {
 	}
 
 	/**
+	 * The provider the parser sends requests to: the default provider when
+	 * it is set up, else the first set-up one of ShareAI, Gemini and Ollama.
+	 *
+	 * @param array $settings Plugin settings.
+	 * @return string Provider ID, or an empty string when none is set up.
+	 */
+	private function get_active_provider( $settings ) {
+		$provider = aiohm_kb_resolve_ai_provider( $settings['default_ai_provider'] ?? '', $settings );
+		if ( aiohm_kb_ai_provider_available( $provider, $settings ) ) {
+			return $provider;
+		}
+		foreach ( aiohm_kb_ai_provider_ids() as $candidate ) {
+			if ( aiohm_kb_ai_provider_available( $candidate, $settings ) ) {
+				return $candidate;
+			}
+		}
+		return '';
+	}
+
+	/**
 	 * Get AI model information
 	 *
 	 * @return array AI model info
@@ -551,46 +548,23 @@ class AIOHM_AI_Fallback_Parser extends AIOHM_Abstract_Parser {
 	private function get_ai_model_info() {
 		$settings = AIOHM_KB_Assistant::get_settings();
 
-		$aiohm_has_openai = ! empty( $settings['openai_api_key'] )
-			|| ( function_exists( 'aiohm_kb_is_wp_ai_connector_configured' ) && aiohm_kb_is_wp_ai_connector_configured( 'openai' ) )
-			|| ! empty( get_option( 'connectors_ai_openai_api_key' ) )
-			|| ( defined( 'OPENAI_API_KEY' ) && OPENAI_API_KEY )
-			|| getenv( 'OPENAI_API_KEY' );
-
-		$aiohm_has_gemini = ! empty( $settings['gemini_api_key'] )
-			|| ( function_exists( 'aiohm_kb_is_wp_ai_connector_configured' ) && aiohm_kb_is_wp_ai_connector_configured( 'gemini' ) )
-			|| ! empty( get_option( 'connectors_ai_google_api_key' ) )
-			|| ! empty( get_option( 'connectors_ai_gemini_api_key' ) )
-			|| ( defined( 'GOOGLE_API_KEY' ) && GOOGLE_API_KEY )
-			|| ( defined( 'GEMINI_API_KEY' ) && GEMINI_API_KEY )
-			|| getenv( 'GOOGLE_API_KEY' )
-			|| getenv( 'GEMINI_API_KEY' );
-
-		$aiohm_has_claude = ! empty( $settings['claude_api_key'] )
-			|| ( function_exists( 'aiohm_kb_is_wp_ai_connector_configured' ) && aiohm_kb_is_wp_ai_connector_configured( 'claude' ) )
-			|| ! empty( get_option( 'connectors_ai_anthropic_api_key' ) )
-			|| ! empty( get_option( 'connectors_ai_claude_api_key' ) )
-			|| ( defined( 'ANTHROPIC_API_KEY' ) && ANTHROPIC_API_KEY )
-			|| ( defined( 'CLAUDE_API_KEY' ) && CLAUDE_API_KEY )
-			|| getenv( 'ANTHROPIC_API_KEY' )
-			|| getenv( 'CLAUDE_API_KEY' );
-
-		// Determine which AI provider was used
-		if ( $aiohm_has_openai ) {
-			return array(
-				'provider' => 'openai',
-				'model'    => $settings['openai_model'] ?? 'gpt-3.5-turbo',
-			);
-		} elseif ( $aiohm_has_gemini ) {
-			return array(
-				'provider' => 'gemini',
-				'model'    => 'gemini-pro',
-			);
-		} elseif ( $aiohm_has_claude ) {
-			return array(
-				'provider' => 'claude',
-				'model'    => 'claude-3',
-			);
+		switch ( $this->get_active_provider( $settings ) ) {
+			case 'shareai':
+				$model = (string) ( $settings['shareai_model'] ?? '' );
+				return array(
+					'provider' => 'shareai',
+					'model'    => '' !== $model ? $model : 'deepseek/deepseek-v4-flash',
+				);
+			case 'gemini':
+				return array(
+					'provider' => 'gemini',
+					'model'    => 'gemini-pro',
+				);
+			case 'ollama':
+				return array(
+					'provider' => 'ollama',
+					'model'    => $settings['pro_features']['ollama_model'] ?? ( $settings['private_llm_model'] ?? 'llama3.2:latest' ),
+				);
 		}
 
 		return array(

@@ -8,60 +8,16 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 // The controller (settings-page.php) prepares these variables before including this template.
 $aiohm_settings         = class_exists( 'AIOHM_KB_Assistant' ) ? AIOHM_KB_Assistant::get_settings() : array();
-$aiohm_default_provider = $aiohm_settings['default_ai_provider'] ?? 'openai';
+$aiohm_default_provider = aiohm_kb_resolve_ai_provider( $aiohm_settings['default_ai_provider'] ?? '', $aiohm_settings );
 
-// Check if the selected default provider has an API key configured
-$aiohm_has_openai = ! empty( $aiohm_settings['openai_api_key'] )
-	|| ( function_exists( 'aiohm_kb_is_wp_ai_connector_configured' ) && aiohm_kb_is_wp_ai_connector_configured( 'openai' ) )
-	|| ! empty( get_option( 'connectors_ai_openai_api_key' ) )
-	|| ( defined( 'OPENAI_API_KEY' ) && OPENAI_API_KEY )
-	|| getenv( 'OPENAI_API_KEY' );
-
-$aiohm_has_gemini = ! empty( $aiohm_settings['gemini_api_key'] )
-	|| ( function_exists( 'aiohm_kb_is_wp_ai_connector_configured' ) && aiohm_kb_is_wp_ai_connector_configured( 'gemini' ) )
-	|| ! empty( get_option( 'connectors_ai_google_api_key' ) )
-	|| ! empty( get_option( 'connectors_ai_gemini_api_key' ) )
-	|| ( defined( 'GOOGLE_API_KEY' ) && GOOGLE_API_KEY )
-	|| ( defined( 'GEMINI_API_KEY' ) && GEMINI_API_KEY )
-	|| getenv( 'GOOGLE_API_KEY' )
-	|| getenv( 'GEMINI_API_KEY' );
-
-$aiohm_has_claude = ! empty( $aiohm_settings['claude_api_key'] )
-	|| ( function_exists( 'aiohm_kb_is_wp_ai_connector_configured' ) && aiohm_kb_is_wp_ai_connector_configured( 'claude' ) )
-	|| ! empty( get_option( 'connectors_ai_anthropic_api_key' ) )
-	|| ! empty( get_option( 'connectors_ai_claude_api_key' ) )
-	|| ( defined( 'ANTHROPIC_API_KEY' ) && ANTHROPIC_API_KEY )
-	|| ( defined( 'CLAUDE_API_KEY' ) && CLAUDE_API_KEY )
-	|| getenv( 'ANTHROPIC_API_KEY' )
-	|| getenv( 'CLAUDE_API_KEY' );
-
-$aiohm_has_shareai = ! empty( $aiohm_settings['shareai_api_key'] );
-
-$aiohm_api_key_exists = false;
-switch ( $aiohm_default_provider ) {
-	case 'openai':
-		$aiohm_api_key_exists = $aiohm_has_openai;
-		break;
-	case 'gemini':
-		$aiohm_api_key_exists = $aiohm_has_gemini;
-		break;
-	case 'claude':
-		$aiohm_api_key_exists = $aiohm_has_claude;
-		break;
-	case 'shareai':
-		$aiohm_api_key_exists = $aiohm_has_shareai;
-		break;
-	default:
-		// For unknown providers, don't assume OpenAI - require proper configuration
-		$aiohm_api_key_exists = false;
-}
+// Check if the selected default provider is set up.
+$aiohm_api_key_exists = aiohm_kb_ai_provider_available( $aiohm_default_provider, $aiohm_settings );
 
 // Also get provider display name for better error messaging
 $aiohm_provider_names        = array(
-	'openai'  => 'OpenAI',
-	'gemini'  => 'Gemini',
-	'claude'  => 'Claude',
 	'shareai' => 'ShareAI',
+	'gemini'  => 'Gemini',
+	'ollama'  => 'Ollama',
 );
 $aiohm_current_provider_name = $aiohm_provider_names[ $aiohm_default_provider ] ?? 'Unknown Provider';
 $aiohm_total_links           = ( $site_stats['posts']['total'] ?? 0 ) + ( $site_stats['pages']['total'] ?? 0 );
@@ -80,7 +36,7 @@ $aiohm_total_links           = ( $site_stats['posts']['total'] ?? 0 ) + ( $site_
 			<p>
 			<?php
 				printf(
-					/* translators: %s is the name of the AI provider (e.g., OpenAI, Gemini, Claude) */
+					/* translators: %s is the name of the AI provider (e.g., ShareAI, Gemini, Ollama) */
 					esc_html__( 'Content scanning is disabled because your %s API key has not been configured. Please add your key to enable this feature.', 'aiohm-knowledge-assistant' ),
 					esc_html( $aiohm_current_provider_name )
 				);

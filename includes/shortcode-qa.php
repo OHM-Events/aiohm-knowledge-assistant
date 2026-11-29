@@ -98,29 +98,13 @@ class AIOHM_KB_Shortcode_QA {
 			$settings   = AIOHM_KB_Assistant::get_settings();
 
 			// Check if any AI provider is configured
-			$has_api_key = ! empty( $settings['openai_api_key'] ) ||
-							! empty( $settings['gemini_api_key'] ) ||
-							! empty( $settings['claude_api_key'] ) ||
-							! empty( $settings['shareai_api_key'] ) ||
-							( function_exists( 'aiohm_kb_is_wp_ai_connector_configured' ) &&
-								( aiohm_kb_is_wp_ai_connector_configured( 'openai' ) ||
-								  aiohm_kb_is_wp_ai_connector_configured( 'gemini' ) ||
-								  aiohm_kb_is_wp_ai_connector_configured( 'claude' ) ) ) ||
-							! empty( get_option( 'connectors_ai_openai_api_key' ) ) ||
-							! empty( get_option( 'connectors_ai_google_api_key' ) ) ||
-							! empty( get_option( 'connectors_ai_gemini_api_key' ) ) ||
-							! empty( get_option( 'connectors_ai_anthropic_api_key' ) ) ||
-							! empty( get_option( 'connectors_ai_claude_api_key' ) ) ||
-							( defined( 'OPENAI_API_KEY' ) && OPENAI_API_KEY ) ||
-							( defined( 'GOOGLE_API_KEY' ) && GOOGLE_API_KEY ) ||
-							( defined( 'GEMINI_API_KEY' ) && GEMINI_API_KEY ) ||
-							( defined( 'ANTHROPIC_API_KEY' ) && ANTHROPIC_API_KEY ) ||
-							( defined( 'CLAUDE_API_KEY' ) && CLAUDE_API_KEY ) ||
-							getenv( 'OPENAI_API_KEY' ) ||
-							getenv( 'GOOGLE_API_KEY' ) ||
-							getenv( 'GEMINI_API_KEY' ) ||
-							getenv( 'ANTHROPIC_API_KEY' ) ||
-							getenv( 'CLAUDE_API_KEY' );
+			$has_api_key = false;
+			foreach ( aiohm_kb_ai_provider_ids() as $aiohm_provider ) {
+				if ( aiohm_kb_ai_provider_available( $aiohm_provider, $settings ) ) {
+					$has_api_key = true;
+					break;
+				}
+			}
 
 			if ( ! $has_api_key ) {
 				throw new Exception( 'No AI provider API key configured. Please add an API key in settings.' );
@@ -137,22 +121,8 @@ class AIOHM_KB_Shortcode_QA {
 				$model = $mirror_model;
 			} else {
 				// Fallback to default provider if no Mirror Mode model is set
-				$default_provider = $settings['default_ai_provider'] ?? 'openai';
-				switch ( $default_provider ) {
-					case 'gemini':
-						$model = 'gemini-pro';
-						break;
-					case 'claude':
-						$model = 'claude-3-sonnet';
-						break;
-					case 'shareai':
-						$model = 'shareai-llama4:17b-scout-16e-instruct-fp16';
-						break;
-					case 'openai':
-					default:
-						$model = 'gpt-3.5-turbo';
-						break;
-				}
+				$default_provider = aiohm_kb_resolve_ai_provider( $settings['default_ai_provider'] ?? '', $settings );
+				$model            = aiohm_kb_default_model_for_provider( $default_provider, $settings );
 			}
 
 			$question_prompt = "Based on the following text, what is a likely user question? Only return the question itself, without any preamble.\n\nCONTEXT:\n" . $random_chunk;

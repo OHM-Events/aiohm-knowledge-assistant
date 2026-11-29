@@ -46,7 +46,7 @@ $aiohm_settings = AIOHM_KB_Assistant::get_settings();
 					<div class="benefits-grid">
 						<div class="benefit">
 							<h3><?php esc_html_e( '1. Configure AI Provider', 'aiohm-knowledge-assistant' ); ?></h3>
-							<p><?php esc_html_e( 'Add your OpenAI, Claude, Gemini, or ShareAI API key to get started.', 'aiohm-knowledge-assistant' ); ?></p>
+							<p><?php esc_html_e( 'Connect ShareAI, add a Gemini API key, or point AIOHM at a local Ollama server to get started.', 'aiohm-knowledge-assistant' ); ?></p>
 							<a href="<?php echo esc_url( admin_url( 'admin.php?page=aiohm-settings' ) ); ?>" class="button button-primary"><?php esc_html_e( 'Configure AI', 'aiohm-knowledge-assistant' ); ?></a>
 						</div>
 						<div class="benefit">
@@ -76,7 +76,7 @@ $aiohm_settings = AIOHM_KB_Assistant::get_settings();
 					<div class="benefits-grid">
 						<div class="benefit">
 							<h3><?php esc_html_e( 'Multi-Provider AI Support', 'aiohm-knowledge-assistant' ); ?></h3>
-							<p><?php esc_html_e( 'OpenAI GPT, Claude, Gemini, and ShareAI integration. Use your own API keys.', 'aiohm-knowledge-assistant' ); ?></p>
+							<p><?php esc_html_e( 'ShareAI, Google Gemini and local Ollama. Use your own account or API key.', 'aiohm-knowledge-assistant' ); ?></p>
 						</div>
 						<div class="benefit">
 							<h3><?php esc_html_e( 'Smart Knowledge Base', 'aiohm-knowledge-assistant' ); ?></h3>
@@ -109,7 +109,7 @@ $aiohm_settings = AIOHM_KB_Assistant::get_settings();
 					<div class="benefits-grid">
 						<div class="benefit">
 							<h3><?php esc_html_e( 'Step 1: AI Configuration', 'aiohm-knowledge-assistant' ); ?></h3>
-							<p><?php esc_html_e( 'Go to Settings and add your AI provider API key (OpenAI, Claude, Gemini, or ShareAI).', 'aiohm-knowledge-assistant' ); ?></p>
+							<p><?php esc_html_e( 'Go to Settings and set up an AI provider: ShareAI, Gemini or Ollama.', 'aiohm-knowledge-assistant' ); ?></p>
 							<a href="<?php echo esc_url( admin_url( 'admin.php?page=aiohm-settings' ) ); ?>" class="button button-primary"><?php esc_html_e( 'Configure AI', 'aiohm-knowledge-assistant' ); ?></a>
 						</div>
 						<div class="benefit">

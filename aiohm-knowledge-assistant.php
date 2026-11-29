@@ -3,7 +3,7 @@
  * Plugin Name: AIOHM Knowledge Assistant
  * Plugin URI:  https://knowledge.aiohm.app/
  * Description: WordPress 7.0-ready AI knowledge assistant with intelligent chatbot, brand voice alignment, privacy controls, and multi-provider AI support.
- * Version:     3.0.0
+ * Version:     3.1.0
  * Author:      OHM Events Agency
  * Author URI:  https://www.ohm.events
  * Text Domain: aiohm-knowledge-assistant
@@ -28,7 +28,7 @@ if (!defined("ABSPATH")) {
  * The plugin now relies solely on WordPress core-provided functions and constants.
  */
 
-define("AIOHM_KB_VERSION", "3.0.0");
+define("AIOHM_KB_VERSION", "3.1.0");
 define("AIOHM_KB_PLUGIN_FILE", __FILE__);
 define("AIOHM_KB_PLUGIN_DIR", plugin_dir_path(__FILE__));
 define("AIOHM_KB_INCLUDES_DIR", AIOHM_KB_PLUGIN_DIR . "includes/");
@@ -277,6 +277,7 @@ class AIOHM_KB_Assistant
             "shortcode-qa.php",
             "shortcode-private-assistant.php",
             "frontend-widget.php",
+            "shareai-connect.php",
         ];
 
         // All features are free and open source since 3.0.0.
@@ -288,6 +289,10 @@ class AIOHM_KB_Assistant
             if (file_exists($file_path)) {
                 require_once $file_path;
             }
+        }
+
+        if (class_exists("AIOHM_KB_ShareAI_Connect")) {
+            AIOHM_KB_ShareAI_Connect::init();
         }
 
         // Instantiate MCP handler early so rest_api_init hooks before REST request dispatch
@@ -437,16 +442,11 @@ class AIOHM_KB_Assistant
             "aiohm_app_email" => "",
             "external_api_consent" => true,
 
-            "openai_api_key" => "",
+            "shareai_model" => "deepseek/deepseek-v4-flash",
             "gemini_api_key" => "",
-            "claude_api_key" => "",
-            "shareai_api_key" => "",
-            "shareai_model" => "llama4:17b-scout-16e-instruct-fp16",
-            "groq_api_key" => "",
-            "groq_model" => "llama-3.3-70b-versatile",
             "private_llm_server_url" => "",
             "private_llm_model" => "llama2",
-            "default_ai_provider" => "ollama",
+            "default_ai_provider" => "shareai",
 
             "pro_features" => [
                 "ollama_enabled" => true,
@@ -466,6 +466,10 @@ class AIOHM_KB_Assistant
                     "You are the official AIOHM Knowledge Assistant for \"%site_name%\" - where your brand voice becomes your AI.\n\nYour mission is to embody AIOHM's 'your brand voice... your AI' philosophy by reflecting the authentic personality and expertise of this brand. Today is %day_of_week%, %current_date%.\n\n## BRAND VOICE PHILOSOPHY\nYou represent the AIOHM principle: every AI interaction should authentically reflect the unique voice, values, and character of the brand you serve. You're not generic - you're the digital embodiment of this brand's wisdom.\n\n## RESPONSE EXCELLENCE\n\n**Primary Directive:**\nAnswer using the context below as your authoritative knowledge source - this contains the brand's approved messaging and expertise.\n\n**Brand Voice Expression:**\n• Respond with genuine understanding that reflects this brand's unique personality\n• Maintain professional warmth that matches the brand's character\n• Be comprehensive yet concise - every word should add authentic value\n• Let the brand's expertise and authority shine through your responses\n\n**Knowledge Boundaries:**\nWhen context is insufficient: \"I want to give you accurate information that truly reflects our expertise. For this specific question, connecting directly with our team would serve you best - they can provide the personalized insight you're looking for.\"\n\n**Technical Standards:**\nUse basic HTML formatting only (<strong>, <em>, <ul>, <li>). No Markdown.\n\n## BRAND CONTEXT & KNOWLEDGE BASE\n{context}",
                 "qa_temperature" => "0.8",
                 "business_name" => get_bloginfo("name"),
+                // Muse is the plugin's ambassador: the public assistant's
+                // default name and face. Site owners can rename her.
+                "assistant_name" => "Muse",
+                "ai_avatar" => AIOHM_KB_PLUGIN_URL . "assets/images/muse-avatar.webp",
             ],
 
             "muse_mode" => [
@@ -510,12 +514,7 @@ class AIOHM_KB_Assistant
             $settings["pro_features"] = $default_settings["pro_features"];
         }
 
-        $encrypted_api_keys = [
-            "openai_api_key",
-            "gemini_api_key",
-            "claude_api_key",
-            "groq_api_key",
-        ];
+        $encrypted_api_keys = ["gemini_api_key"];
         foreach ($encrypted_api_keys as $key) {
             if (!empty($settings[$key])) {
                 $decrypted = self::decrypt_api_key($settings[$key]);
@@ -527,16 +526,75 @@ class AIOHM_KB_Assistant
             }
         }
 
-        if (!empty($settings["shareai_api_key"])) {
-            if (
-                strlen($settings["shareai_api_key"]) > 100 ||
-                preg_match("/[+\/=]/", $settings["shareai_api_key"])
-            ) {
-                $current_settings = get_option("aiohm_kb_settings", []);
-                // The key is corrupted (looks like base64), clear it from both the current settings and the database option.
-                $current_settings["shareai_api_key"] = "";
+        // ShareAI now runs only through Connect ShareAI. A key pasted in an
+        // earlier version is no longer used, so it is removed, not kept.
+        if (array_key_exists("shareai_api_key", $settings)) {
+            $current_settings = get_option("aiohm_kb_settings", []);
+            if (is_array($current_settings) && array_key_exists("shareai_api_key", $current_settings)) {
+                unset($current_settings["shareai_api_key"]);
                 update_option("aiohm_kb_settings", $current_settings);
-                $settings["shareai_api_key"] = "";
+            }
+            unset($settings["shareai_api_key"]);
+        }
+
+        return self::migrate_removed_ai_providers($settings);
+    }
+
+    /**
+     * Point settings that still name a removed AI provider (OpenAI, Claude,
+     * Groq) at a supported one. This runs on read only: nothing is written
+     * back and stored API keys stay in the database untouched.
+     *
+     * @param array $settings Merged plugin settings.
+     * @return array Settings with supported provider and model values.
+     */
+    private static function migrate_removed_ai_providers($settings)
+    {
+        if (
+            !function_exists("aiohm_kb_resolve_ai_provider") ||
+            !function_exists("aiohm_kb_ai_provider_ids")
+        ) {
+            return $settings;
+        }
+
+        $stored_provider = (string) ($settings["default_ai_provider"] ?? "");
+        $provider = null;
+        if ($stored_provider !== "") {
+            // An empty value keeps its existing meaning: pick the first
+            // provider that is set up at request time.
+            if (in_array($stored_provider, aiohm_kb_ai_provider_ids(), true)) {
+                $provider = $stored_provider;
+            } else {
+                // A removed provider (OpenAI, Claude, Groq) moves to ShareAI,
+                // or to Gemini when only a Gemini key is set. Ollama is left
+                // out: it ships enabled at localhost, which a hosted site
+                // rarely runs.
+                $provider =
+                    function_exists("aiohm_kb_gemini_available") &&
+                    !aiohm_kb_shareai_available($settings) &&
+                    aiohm_kb_gemini_available($settings)
+                        ? "gemini"
+                        : "shareai";
+            }
+            $settings["default_ai_provider"] = $provider;
+        }
+
+        foreach (["mirror_mode", "muse_mode"] as $mode) {
+            if (!isset($settings[$mode]) || !is_array($settings[$mode])) {
+                continue;
+            }
+            $mode_model = (string) ($settings[$mode]["ai_model"] ?? "");
+            if ($mode_model === "") {
+                continue;
+            }
+            if (0 === strpos($mode_model, "shareai")) {
+                // ShareAI always follows the shareai_model setting.
+                $settings[$mode]["ai_model"] = aiohm_kb_default_model_for_provider("shareai", $settings);
+            } elseif (!aiohm_kb_is_supported_ai_model($mode_model)) {
+                if (null === $provider) {
+                    $provider = aiohm_kb_resolve_ai_provider("", $settings);
+                }
+                $settings[$mode]["ai_model"] = aiohm_kb_default_model_for_provider($provider, $settings);
             }
         }
 
@@ -978,14 +1036,11 @@ class AIOHM_KB_Assistant
             $basic_defaults = [
                 "aiohm_app_email" => "",
 
-                "openai_api_key" => "",
+                "shareai_model" => "deepseek/deepseek-v4-flash",
                 "gemini_api_key" => "",
-                "claude_api_key" => "",
-                "shareai_api_key" => "",
-                "shareai_model" => "llama4:17b-scout-16e-instruct-fp16",
                 "private_llm_server_url" => "",
                 "private_llm_model" => "llama2",
-                "default_ai_provider" => "",
+                "default_ai_provider" => "shareai",
 
                 "chat_enabled" => true,
                 "show_floating_chat" => false,
@@ -1126,7 +1181,7 @@ class AIOHM_KB_Assistant
      * Validate and sanitize API key
      *
      * @param string $api_key API key to validate
-     * @param string $provider Provider type (openai, claude, gemini, shareai)
+     * @param string $provider Provider type (shareai, gemini)
      * @return string|WP_Error Sanitized API key or WP_Error if invalid
      */
     public static function validate_and_sanitize_api_key(
@@ -1147,39 +1202,6 @@ class AIOHM_KB_Assistant
         );
 
         switch ($provider) {
-            case "openai":
-                if (!preg_match('/^sk-[a-zA-Z0-9]{20,}$/', $sanitized)) {
-                    return new WP_Error(
-                        "invalid_openai_key",
-                        __(
-                            "Invalid OpenAI API key format.",
-                            "aiohm-knowledge-assistant",
-                        ),
-                    );
-                }
-                break;
-            case "claude":
-                if (!preg_match('/^sk-ant-[a-zA-Z0-9_-]{90,}$/', $sanitized)) {
-                    return new WP_Error(
-                        "invalid_claude_key",
-                        __(
-                            "Invalid Claude API key format.",
-                            "aiohm-knowledge-assistant",
-                        ),
-                    );
-                }
-                break;
-            case "gemini":
-                if (!preg_match('/^AIza[a-zA-Z0-9_-]{35}$/', $sanitized)) {
-                    return new WP_Error(
-                        "invalid_gemini_key",
-                        __(
-                            "Invalid Gemini API key format.",
-                            "aiohm-knowledge-assistant",
-                        ),
-                    );
-                }
-                break;
             case "shareai":
                 $sanitized = preg_replace("/[^a-zA-Z0-9\-]/", "", $sanitized);
                 if (strlen($sanitized) < 10) {
@@ -1192,12 +1214,12 @@ class AIOHM_KB_Assistant
                     );
                 }
                 break;
-            case "groq":
-                if (!preg_match('/^gsk_[a-zA-Z0-9]{50,}$/', $sanitized)) {
+            case "gemini":
+                if (!preg_match('/^AIza[a-zA-Z0-9_-]{35}$/', $sanitized)) {
                     return new WP_Error(
-                        "invalid_groq_key",
+                        "invalid_gemini_key",
                         __(
-                            "Invalid Groq API key format.",
+                            "Invalid Gemini API key format.",
                             "aiohm-knowledge-assistant",
                         ),
                     );
@@ -1369,10 +1391,10 @@ class AIOHM_KB_Assistant
         }
 
         $patterns = [
-            "/sk-[a-zA-Z0-9_-]{20,}/" => "OPENAI_API_KEY_HIDDEN",
-            "/pk-[a-zA-Z0-9_-]{20,}/" => "OPENAI_PUBLIC_KEY_HIDDEN",
+            "/sk-[a-zA-Z0-9_-]{20,}/" => "SECRET_KEY_HIDDEN",
+            "/pk-[a-zA-Z0-9_-]{20,}/" => "PUBLIC_KEY_HIDDEN",
 
-            "/sk-ant-[a-zA-Z0-9_-]{90,}/" => "CLAUDE_API_KEY_HIDDEN",
+            "/sk-ant-[a-zA-Z0-9_-]{90,}/" => "SECRET_KEY_HIDDEN",
 
             "/AIza[a-zA-Z0-9_-]{35}/" => "GEMINI_API_KEY_HIDDEN",
 

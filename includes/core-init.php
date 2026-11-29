@@ -516,21 +516,7 @@ class AIOHM_KB_Core_Init {
      * Check if an AI provider is configured with valid credentials
      */
     private static function is_provider_configured($settings, $provider) {
-        switch ($provider) {
-            case 'shareai':
-                return !empty($settings['shareai_api_key']);
-            case 'openai':
-                return !empty($settings['openai_api_key'])
-                    || (function_exists('aiohm_kb_is_wp_ai_connector_configured') && aiohm_kb_is_wp_ai_connector_configured('openai'));
-            case 'gemini':
-                return !empty($settings['gemini_api_key'])
-                    || (function_exists('aiohm_kb_is_wp_ai_connector_configured') && aiohm_kb_is_wp_ai_connector_configured('gemini'));
-            case 'claude':
-                return !empty($settings['claude_api_key'])
-                    || (function_exists('aiohm_kb_is_wp_ai_connector_configured') && aiohm_kb_is_wp_ai_connector_configured('claude'));
-            default:
-                return false;
-        }
+        return aiohm_kb_ai_provider_available((string) $provider, $settings);
     }
 
     public static function handle_load_history_ajax() {
@@ -1002,7 +988,7 @@ class AIOHM_KB_Core_Init {
             if (function_exists('aiohm_kb_normalize_wp_ai_provider_id')) {
                 $default_provider = aiohm_kb_normalize_wp_ai_provider_id($default_provider);
             }
-            $provider_priority = ['shareai', 'openai', 'gemini', 'claude'];
+            $provider_priority = aiohm_kb_ai_provider_ids();
             
             // If no default set, find first available provider
             if (!$default_provider) {
@@ -1025,23 +1011,7 @@ class AIOHM_KB_Core_Init {
             }
             
             // Set appropriate model based on provider
-            switch ($default_provider) {
-                case 'shareai':
-                    $model = $settings['shareai_model'] ?? 'llama4:17b-scout-16e-instruct-fp16';
-                    break;
-                case 'gemini':
-                    $model = 'gemini-pro';
-                    break;
-                case 'claude':
-                    $model = 'claude-3-sonnet-20240229';
-                    break;
-                case 'openai':
-                    $model = 'gpt-4';
-                    break;
-                default:
-                    $model = 'gpt-4'; // Final fallback
-                    break;
-            }
+            $model = aiohm_kb_default_model_for_provider($default_provider, $settings);
             
             // Enhanced formatting instructions for better readability
             $formatting_instructions = "\n\n--- FORMATTING INSTRUCTIONS ---\n" .
@@ -1101,152 +1071,139 @@ class AIOHM_KB_Core_Init {
     }
 
     public static function handle_frontend_chat_ajax() {
-        // Enhanced rate limiting for chat requests - stricter for public endpoints
-        $user_id = get_current_user_id() ?: 0;
-        $rate_limit = $user_id > 0 ? 50 : 20; // Lower limit for non-authenticated users
-        
-        if (!AIOHM_KB_Assistant::check_enhanced_rate_limit('frontend_chat', $user_id, $rate_limit)) {
-            wp_send_json_error(['reply' => __('Chat rate limit exceeded. Please wait before sending more messages.', 'aiohm-knowledge-assistant')]);
-        }
-
         if (!check_ajax_referer('aiohm_chat_nonce', 'nonce', false)) {
             wp_send_json_error(['reply' => __('Security check failed.', 'aiohm-knowledge-assistant')]);
         }
-        
-        // Additional validation for public endpoints
         if (!isset($_POST['message']) || !is_string($_POST['message'])) {
             wp_send_json_error(['reply' => __('Invalid message format.', 'aiohm-knowledge-assistant')]);
         }
 
         try {
-            $user_message = isset($_POST['message']) ? sanitize_textarea_field(wp_unslash($_POST['message'])) : '';
-            
-            // Enhanced message validation
-            if (empty(trim($user_message))) {
-                wp_send_json_error(['reply' => __('Message cannot be empty.', 'aiohm-knowledge-assistant')]);
-            }
-            
-            if (strlen($user_message) > 2000) {
-                wp_send_json_error(['reply' => __('Message is too long. Please limit to 2000 characters.', 'aiohm-knowledge-assistant')]);
-            }
-            
-            // Check for potentially malicious content
-            if (preg_match('/<script|<iframe|javascript:|vbscript:|onload=|onerror=/i', $user_message)) {
-                wp_send_json_error(['reply' => __('Message contains invalid content.', 'aiohm-knowledge-assistant')]);
-            }
-            
-            $settings = AIOHM_KB_Assistant::get_settings();
-            $mirror_settings = $settings['mirror_mode'] ?? [];
-
-            $ai_client = new AIOHM_KB_AI_GPT_Client();
-            $rag_engine = new AIOHM_KB_RAG_Engine();
-            
-            $context_data = $rag_engine->find_relevant_context($user_message, 5);
-            $context_string = "";
-            $has_context = false;
-            
-            if (!empty($context_data)) {
-                foreach ($context_data as $data) {
-                    $context_string .= "Source: " . $data['entry']['title'] . "\nContent: " . $data['entry']['content'] . "\n\n";
-                }
-                $has_context = true;
-            }
-            
-            // Check if this is a greeting or basic interaction that doesn't need knowledge base context
-            $greeting_patterns = ['hello', 'hi', 'hey', 'good morning', 'good afternoon', 'good evening', 'greetings', 'how are you', 'what\'s up', 'sup', 'heloo', 'helo', 'hllo'];
-            $is_greeting = false;
-            
-            // Also check for very short messages (likely greetings)
-            $is_short_message = strlen(trim($user_message)) <= 10;
-            
-            foreach ($greeting_patterns as $pattern) {
-                if (stripos($user_message, $pattern) !== false) {
-                    $is_greeting = true;
-                    break;
-                }
-            }
-            
-            // Consider it a greeting if it's a short message or matches greeting patterns
-            $is_greeting = $is_greeting || $is_short_message;
-            
-            if (!$has_context && !$is_greeting) {
-                $context_string = "No relevant context found in the knowledge base.";
-            } elseif (!$has_context && $is_greeting) {
-                $context_string = "GREETING DETECTED: This is a friendly greeting or casual message. You should respond warmly and naturally as the brand representative. Introduce yourself, welcome them, and offer to help. You DO NOT need knowledge base context for basic greetings and social interactions. Be conversational and friendly.";
-            }
-
-            $system_message = $mirror_settings['qa_system_message'] ?? 'You are a helpful assistant.';
-            $temperature = floatval($mirror_settings['qa_temperature'] ?? 0.8);
-            
-            // Use the user's selected default AI provider with smart fallback
-            $default_provider = $settings['default_ai_provider'] ?? null;
-            if (function_exists('aiohm_kb_normalize_wp_ai_provider_id')) {
-                $default_provider = aiohm_kb_normalize_wp_ai_provider_id($default_provider);
-            }
-            $provider_priority = ['shareai', 'openai', 'gemini', 'claude'];
-            
-            // If no default set, find first available provider
-            if (!$default_provider) {
-                foreach ($provider_priority as $provider) {
-                    if (self::is_provider_configured($settings, $provider)) {
-                        $default_provider = $provider;
-                        break;
-                    }
-                }
-            }
-            
-            // If default provider not configured, fallback to next available
-            if (!self::is_provider_configured($settings, $default_provider)) {
-                foreach ($provider_priority as $provider) {
-                    if (self::is_provider_configured($settings, $provider)) {
-                        $default_provider = $provider;
-                        break;
-                    }
-                }
-            }
-            
-            // Set appropriate model based on provider (Mirror Mode)
-            switch ($default_provider) {
-                case 'shareai':
-                    $model = $settings['shareai_model'] ?? 'llama4:17b-scout-16e-instruct-fp16';
-                    break;
-                case 'gemini':
-                    $model = 'gemini-pro';
-                    break;
-                case 'claude':
-                    $model = 'claude-3-sonnet-20240229';
-                    break;
-                case 'openai':
-                    $model = 'gpt-3.5-turbo';
-                    break;
-                default:
-                    $model = 'gpt-3.5-turbo'; // Final fallback
-                    break;
-            }
-            
-            // Apply variable replacements to system message
-            $replacements = [
-                '{context}'        => $context_string,
-                '%site_name%'      => get_bloginfo('name'),
-                '%site_tagline%'   => get_bloginfo('description'),
-                '%business_name%'  => $mirror_settings['business_name'] ?? get_bloginfo('name'),
-                '%day_of_week%'    => wp_date('l'),
-                '%current_date%'   => wp_date(get_option('date_format')),
-                '%current_time%'   => wp_date(get_option('time_format')),
-            ];
-            $final_system_message = str_replace(array_keys($replacements), array_values($replacements), $system_message);
-
-            $answer = $ai_client->get_chat_completion($final_system_message, $user_message, $temperature, $model);
-            
-            // Apply variable replacements to the AI response as well in case it contains placeholders
-            // Use strtr instead of str_replace to avoid partial matches and conflicts
-            $final_answer = strtr($answer, $replacements);
-
-            wp_send_json_success(['reply' => $final_answer]);
-
+            $answer = self::answer_public_question(sanitize_textarea_field(wp_unslash($_POST['message'])));
+            wp_send_json_success(['reply' => $answer['reply'], 'sources' => $answer['sources'], 'assistant_name' => $answer['assistant_name']]);
         } catch (Exception $e) {
-            wp_send_json_error(['reply' => __('An error occurred while processing your request. Please try again.', 'aiohm-knowledge-assistant')]);
+            wp_send_json_error(['reply' => $e->getMessage()]);
         }
+    }
+
+    /**
+     * Muse's public answer to one visitor question, from this site's public
+     * knowledge base. Used by the plugin's own chat and by any site widget
+     * that wants Muse (for example a theme's floating assistant).
+     *
+     * @param string $user_message The visitor's question.
+     * @return array{reply: string, sources: array<int, array{title: string, url: string}>, assistant_name: string}
+     * @throws Exception With a message that is safe to show the visitor.
+     */
+    public static function answer_public_question($user_message) {
+        $user_message = trim((string) $user_message);
+        $user_id = get_current_user_id() ?: 0;
+        if (!AIOHM_KB_Assistant::check_enhanced_rate_limit('frontend_chat', $user_id, $user_id > 0 ? 50 : 20)) {
+            throw new Exception(esc_html__('Chat rate limit exceeded. Please wait before sending more messages.', 'aiohm-knowledge-assistant'));
+        }
+        if ($user_message === '') {
+            throw new Exception(esc_html__('Message cannot be empty.', 'aiohm-knowledge-assistant'));
+        }
+        if (strlen($user_message) > 2000) {
+            throw new Exception(esc_html__('Message is too long. Please limit to 2000 characters.', 'aiohm-knowledge-assistant'));
+        }
+        if (preg_match('/<script|<iframe|javascript:|vbscript:|onload=|onerror=/i', $user_message)) {
+            throw new Exception(esc_html__('Message contains invalid content.', 'aiohm-knowledge-assistant'));
+        }
+
+        $settings = AIOHM_KB_Assistant::get_settings();
+        $mirror_settings = $settings['mirror_mode'] ?? [];
+        $assistant_name = trim((string) ($mirror_settings['assistant_name'] ?? '')) ?: 'Muse';
+
+        $ai_client = new AIOHM_KB_AI_GPT_Client();
+        $rag_engine = new AIOHM_KB_RAG_Engine();
+
+        $context_data = [];
+        try {
+            $context_data = $rag_engine->find_relevant_context($user_message, 5);
+        } catch (Exception $e) {
+            $context_data = [];
+        }
+
+        $context_string = '';
+        $sources = [];
+        foreach ((array) $context_data as $data) {
+            $entry = $data['entry'] ?? [];
+            $context_string .= 'Source: ' . ($entry['title'] ?? '') . "\nContent: " . ($entry['content'] ?? '') . "\n\n";
+            $meta = json_decode((string) ($entry['metadata'] ?? ''), true);
+            $post_id = is_array($meta) ? (int) ($meta['post_id'] ?? 0) : 0;
+            $url = $post_id > 0 ? get_permalink($post_id) : '';
+            if ($url && !isset($sources[$url])) {
+                $sources[$url] = ['title' => wp_strip_all_tags((string) ($entry['title'] ?? get_the_title($post_id))), 'url' => $url];
+            }
+        }
+        $has_context = $context_string !== '';
+
+        $greeting_patterns = ['hello', 'hi', 'hey', 'good morning', 'good afternoon', 'good evening', 'greetings', 'how are you', 'what\'s up', 'sup', 'heloo', 'helo', 'hllo'];
+        $is_greeting = strlen($user_message) <= 10;
+        foreach ($greeting_patterns as $pattern) {
+            if (stripos($user_message, $pattern) !== false) {
+                $is_greeting = true;
+                break;
+            }
+        }
+        if (!$has_context && !$is_greeting) {
+            $context_string = 'No relevant context found in the knowledge base.';
+        } elseif (!$has_context) {
+            $context_string = 'GREETING DETECTED: respond warmly, introduce yourself by name, and offer to help. No knowledge base context is needed for a greeting.';
+        }
+
+        // Muse's identity comes first, whatever prompt the site owner wrote.
+        $identity = "Your name is %assistant_name%. You are the AI guide of %site_name%, built on the AIOHM Knowledge Assistant. "
+            . "When you introduce yourself, use your name. Answer from the knowledge base below. Never invent prices, results, testimonials, clients or integrations; "
+            . "when the knowledge base does not cover a question, say so plainly and suggest contacting the team.\n\n";
+        $system_message = $identity . ($mirror_settings['qa_system_message'] ?? 'You are a helpful assistant.');
+        $temperature = floatval($mirror_settings['qa_temperature'] ?? 0.8);
+
+        $default_provider = $settings['default_ai_provider'] ?? null;
+        if (function_exists('aiohm_kb_normalize_wp_ai_provider_id')) {
+            $default_provider = aiohm_kb_normalize_wp_ai_provider_id($default_provider);
+        }
+        if (!$default_provider || !self::is_provider_configured($settings, $default_provider)) {
+            foreach (aiohm_kb_ai_provider_ids() as $provider) {
+                if (self::is_provider_configured($settings, $provider)) {
+                    $default_provider = $provider;
+                    break;
+                }
+            }
+        }
+        $model = aiohm_kb_default_model_for_provider($default_provider, $settings);
+
+        $replacements = [
+            '{context}'         => $context_string,
+            '%assistant_name%'  => $assistant_name,
+            '%site_name%'       => get_bloginfo('name'),
+            '%site_tagline%'    => get_bloginfo('description'),
+            '%business_name%'   => $mirror_settings['business_name'] ?? get_bloginfo('name'),
+            '%day_of_week%'     => wp_date('l'),
+            '%current_date%'    => wp_date(get_option('date_format')),
+            '%current_time%'    => wp_date(get_option('time_format')),
+        ];
+        $final_system_message = str_replace(array_keys($replacements), array_values($replacements), $system_message);
+
+        try {
+            $answer = $ai_client->get_chat_completion($final_system_message, $user_message, $temperature, $model);
+        } catch (Exception $e) {
+            // Keep provider internals private; ShareAI's own wording and
+            // messages written for visitors (the daily limit) are already safe.
+            $text = $e->getMessage();
+            $visitor_safe = (class_exists('AIOHM_KB_Visitor_Message_Exception') && $e instanceof AIOHM_KB_Visitor_Message_Exception)
+                || (stripos($text, 'ShareAI') !== false && strpos($text, 'API Error') === false);
+            throw new Exception(esc_html($visitor_safe
+                ? $text
+                : __('An error occurred while processing your request. Please try again.', 'aiohm-knowledge-assistant')));
+        }
+
+        return [
+            'reply' => strtr($answer, $replacements),
+            'sources' => array_values(array_slice($sources, 0, 5)),
+            'assistant_name' => $assistant_name,
+        ];
     }
     
     public static function handle_search_knowledge_ajax() {
@@ -1434,7 +1391,7 @@ class AIOHM_KB_Core_Init {
             if (function_exists('aiohm_kb_normalize_wp_ai_provider_id')) {
                 $default_provider = aiohm_kb_normalize_wp_ai_provider_id($default_provider);
             }
-            $provider_priority = ['shareai', 'openai', 'gemini', 'claude'];
+            $provider_priority = aiohm_kb_ai_provider_ids();
             
             // If no default set, find first available provider
             if (!$default_provider) {
@@ -1457,23 +1414,7 @@ class AIOHM_KB_Core_Init {
             }
             
             // Set appropriate model based on provider (Mirror Mode Test)
-            switch ($default_provider) {
-                case 'shareai':
-                    $model = $current_settings['shareai_model'] ?? 'llama4:17b-scout-16e-instruct-fp16';
-                    break;
-                case 'gemini':
-                    $model = 'gemini-pro';
-                    break;
-                case 'claude':
-                    $model = 'claude-3-sonnet-20240229';
-                    break;
-                case 'openai':
-                    $model = 'gpt-3.5-turbo';
-                    break;
-                default:
-                    $model = 'gpt-3.5-turbo'; // Final fallback
-                    break;
-            }
+            $model = aiohm_kb_default_model_for_provider($default_provider, $current_settings);
             
             $answer = $ai_client->get_chat_completion($final_system_message, $user_message, $temperature, $model);
 
@@ -1502,7 +1443,7 @@ class AIOHM_KB_Core_Init {
     
             $system_prompt = wp_kses_post($posted_settings['system_prompt'] ?? 'You are a helpful brand assistant.');
             $temperature = floatval($posted_settings['temperature'] ?? 0.7);
-            $model = sanitize_text_field($posted_settings['ai_model'] ?? 'gpt-4');
+            $model = sanitize_text_field($posted_settings['ai_model'] ?? '');
     
             // Initialize AI client with current settings
             $current_settings = AIOHM_KB_Assistant::get_settings();
@@ -1553,46 +1494,19 @@ class AIOHM_KB_Core_Init {
                     
                     // Check prerequisites - validate API key for selected provider
                     $settings = AIOHM_KB_Assistant::get_settings();
-                    $default_provider = $settings['default_ai_provider'] ?? 'openai';
-                    if (function_exists('aiohm_kb_normalize_wp_ai_provider_id')) {
-                        $default_provider = aiohm_kb_normalize_wp_ai_provider_id($default_provider);
-                    }
+                    $default_provider = aiohm_kb_resolve_ai_provider($settings['default_ai_provider'] ?? '', $settings);
                     
                     // Check if the selected default provider has proper configuration
                     $api_key_exists = false;
                     $provider_names = [
-                        'openai' => 'OpenAI',
-                        'gemini' => 'Gemini',
-                        'claude' => 'Claude',
                         'shareai' => 'ShareAI',
-                        'groq' => 'Groq',
-                        'ollama' => 'Ollama'
+                        'gemini' => 'Gemini',
+                        'ollama' => 'Ollama',
+                        'openai' => 'OpenAI',
+                        'anthropic' => 'Anthropic'
                     ];
                     
-                    switch ($default_provider) {
-                        case 'openai':
-                            $api_key_exists = !empty($settings['openai_api_key']);
-                            break;
-                        case 'gemini':
-                            $api_key_exists = !empty($settings['gemini_api_key']);
-                            break;
-                        case 'claude':
-                            $api_key_exists = !empty($settings['claude_api_key']);
-                            break;
-                        case 'shareai':
-                            $api_key_exists = !empty($settings['shareai_api_key']);
-                            break;
-                        case 'groq':
-                            $api_key_exists = !empty($settings['groq_api_key']);
-                            break;
-                        case 'ollama':
-                            $ollama_enabled = $settings['pro_features']['ollama_enabled'] ?? false;
-                            $ollama_url = $settings['pro_features']['ollama_server_url'] ?? ($settings['private_llm_server_url'] ?? '');
-                            $api_key_exists = $ollama_enabled && !empty($ollama_url);
-                            break;
-                        default:
-                            $api_key_exists = false;
-                    }
+                    $api_key_exists = aiohm_kb_ai_provider_available($default_provider, $settings);
                     
                     if (!$api_key_exists) {
                         $current_provider_name = $provider_names[$default_provider] ?? 'Unknown Provider';
@@ -1726,29 +1640,15 @@ class AIOHM_KB_Core_Init {
         // Get the appropriate API key from stored settings
         $api_key = '';
         switch ($key_type) {
-            case 'openai':
-                $api_key = $settings['openai_api_key'] ?? '';
-                if ( empty( $api_key ) && function_exists( 'aiohm_kb_get_wp_connector_api_key' ) ) {
-                    $api_key = aiohm_kb_get_wp_connector_api_key( 'openai' );
-                }
+            case 'shareai':
+                // ShareAI has no key: the test checks the connected account.
+                $api_key = aiohm_kb_shareai_available($settings) ? 'connected' : '';
                 break;
             case 'gemini':
                 $api_key = $settings['gemini_api_key'] ?? '';
                 if ( empty( $api_key ) && function_exists( 'aiohm_kb_get_wp_connector_api_key' ) ) {
                     $api_key = aiohm_kb_get_wp_connector_api_key( 'gemini' );
                 }
-                break;
-            case 'claude':
-                $api_key = $settings['claude_api_key'] ?? '';
-                if ( empty( $api_key ) && function_exists( 'aiohm_kb_get_wp_connector_api_key' ) ) {
-                    $api_key = aiohm_kb_get_wp_connector_api_key( 'claude' );
-                }
-                break;
-            case 'shareai':
-                $api_key = $settings['shareai_api_key'] ?? '';
-                break;
-            case 'groq':
-                $api_key = $settings['groq_api_key'] ?? '';
                 break;
         }
         
@@ -1757,36 +1657,6 @@ class AIOHM_KB_Core_Init {
         }
         try {
             switch ($key_type) {
-                case 'openai':
-                    $ai_client = new AIOHM_KB_AI_GPT_Client($settings);
-                    $result = $ai_client->test_api_connection();
-                    if ($result['success']) {
-                        wp_send_json_success(['message' => __('OpenAI connection successful!', 'aiohm-knowledge-assistant')]);
-                    } else {
-                        // translators: %s is the OpenAI API error message
-                        wp_send_json_error(['message' => sprintf(__('OpenAI connection failed: %s', 'aiohm-knowledge-assistant'), ($result['error'] ?? __('Unknown error.', 'aiohm-knowledge-assistant')))]);
-                    }
-                    break;
-                case 'gemini':
-                    $ai_client = new AIOHM_KB_AI_GPT_Client($settings);
-                    $result = $ai_client->test_gemini_api_connection();
-                    if ($result['success']) {
-                        wp_send_json_success(['message' => __('Gemini connection successful!', 'aiohm-knowledge-assistant')]);
-                    } else {
-                        // translators: %s is the Gemini API error message
-                        wp_send_json_error(['message' => sprintf(__('Gemini connection failed: %s', 'aiohm-knowledge-assistant'), ($result['error'] ?? __('Unknown error.', 'aiohm-knowledge-assistant')))]);
-                    }
-                    break;
-                case 'claude':
-                    $ai_client = new AIOHM_KB_AI_GPT_Client($settings);
-                    $result = $ai_client->test_claude_api_connection();
-                    if ($result['success']) {
-                        wp_send_json_success(['message' => __('Claude connection successful!', 'aiohm-knowledge-assistant')]);
-                    } else {
-                        // translators: %s is the Claude API error message
-                        wp_send_json_error(['message' => sprintf(__('Claude connection failed: %s', 'aiohm-knowledge-assistant'), ($result['error'] ?? __('Unknown error.', 'aiohm-knowledge-assistant')))]);
-                    }
-                    break;
                 case 'shareai':
                     $ai_client = new AIOHM_KB_AI_GPT_Client($settings);
                     $result = $ai_client->test_shareai_api_connection();
@@ -1797,14 +1667,14 @@ class AIOHM_KB_Core_Init {
                         wp_send_json_error(['message' => sprintf(__('ShareAI connection failed: %s', 'aiohm-knowledge-assistant'), ($result['error'] ?? __('Unknown error.', 'aiohm-knowledge-assistant')))]);
                     }
                     break;
-                case 'groq':
+                case 'gemini':
                     $ai_client = new AIOHM_KB_AI_GPT_Client($settings);
-                    $result = $ai_client->test_groq_api_connection();
+                    $result = $ai_client->test_gemini_api_connection();
                     if ($result['success']) {
-                        wp_send_json_success(['message' => __('Groq connection successful!', 'aiohm-knowledge-assistant')]);
+                        wp_send_json_success(['message' => __('Gemini connection successful!', 'aiohm-knowledge-assistant')]);
                     } else {
-                        // translators: %s is the Groq API error message
-                        wp_send_json_error(['message' => sprintf(__('Groq connection failed: %s', 'aiohm-knowledge-assistant'), ($result['error'] ?? __('Unknown error.', 'aiohm-knowledge-assistant')))]);
+                        // translators: %s is the Gemini API error message
+                        wp_send_json_error(['message' => sprintf(__('Gemini connection failed: %s', 'aiohm-knowledge-assistant'), ($result['error'] ?? __('Unknown error.', 'aiohm-knowledge-assistant')))]);
                     }
                     break;
                 default:
@@ -1854,7 +1724,13 @@ class AIOHM_KB_Core_Init {
             }
             
             // Enhanced API key validation and encryption
-            if (in_array($setting_name, ['openai_api_key', 'gemini_api_key', 'claude_api_key', 'groq_api_key'])) {
+            $supported_key_settings = ['gemini_api_key'];
+            if (substr($setting_name, -8) === '_api_key' && !in_array($setting_name, $supported_key_settings, true)) {
+                // Keys for providers AIOHM no longer supports are not accepted.
+                wp_send_json_error(['message' => __('This AI provider is no longer supported.', 'aiohm-knowledge-assistant')]);
+            }
+
+            if ($setting_name === 'gemini_api_key') {
                 // Validate API key format using new validation function
                 $provider = str_replace('_api_key', '', $setting_name);
                 $validated_key = AIOHM_KB_Assistant::validate_and_sanitize_api_key($api_value, $provider);
@@ -1865,15 +1741,6 @@ class AIOHM_KB_Core_Init {
 
                 // Encrypt the validated API key
                 $current_settings[$setting_name] = AIOHM_KB_Assistant::encrypt_api_key($validated_key);
-            } elseif ($setting_name === 'shareai_api_key') {
-                // Validate ShareAI key
-                $validated_key = AIOHM_KB_Assistant::validate_and_sanitize_api_key($api_value, 'shareai');
-                
-                if (is_wp_error($validated_key)) {
-                    wp_send_json_error(['message' => $validated_key->get_error_message()]);
-                }
-                
-                $current_settings[$setting_name] = $validated_key;
             } else {
                 // For non-API keys (like models), save as plain text with additional validation
                 $sanitized_value = sanitize_text_field($api_value);
@@ -1935,7 +1802,7 @@ class AIOHM_KB_Core_Init {
                 if ($api_type === 'shareai_model') {
                     wp_send_json_success(['message' => __('ShareAI model saved successfully!', 'aiohm-knowledge-assistant')]);
                 } else {
-                    // translators: %s is the API provider name (e.g., OpenAI, Claude)
+                    // translators: %s is the API provider name (e.g., Gemini, ShareAI)
                     wp_send_json_success(['message' => sprintf(__('%s API key saved successfully!', 'aiohm-knowledge-assistant'), ucfirst($api_type))]);
                 }
             } else {
@@ -2405,7 +2272,7 @@ class AIOHM_KB_Core_Init {
         $settings['mirror_mode']['text_color'] = sanitize_hex_color($settings_input['text_color'] ?? '#ffffff');
         $settings['mirror_mode']['ai_avatar'] = esc_url_raw($settings_input['ai_avatar'] ?? '');
         $settings['mirror_mode']['welcome_message'] = wp_kses_post(trim($settings_input['welcome_message'] ?? ''));
-        $settings['mirror_mode']['ai_model'] = sanitize_text_field($settings_input['ai_model'] ?? 'gpt-3.5-turbo');
+        $settings['mirror_mode']['ai_model'] = sanitize_text_field($settings_input['ai_model'] ?? '');
         
         // Handle URL sanitization with proper validation
         $meeting_url = trim($settings_input['meeting_button_url'] ?? '');
@@ -2500,7 +2367,7 @@ class AIOHM_KB_Core_Init {
             $settings['muse_mode']['system_prompt'] = '';
         }
         
-        $settings['muse_mode']['ai_model'] = sanitize_text_field($muse_input['ai_model'] ?? 'gpt-4');
+        $settings['muse_mode']['ai_model'] = sanitize_text_field($muse_input['ai_model'] ?? '');
         $settings['muse_mode']['temperature'] = floatval($muse_input['temperature'] ?? 0.7);
         $settings['muse_mode']['start_fullscreen'] = isset($muse_input['start_fullscreen']) ? 1 : 0;
         $settings['muse_mode']['brand_archetype'] = sanitize_text_field($muse_input['brand_archetype'] ?? '');
@@ -2554,25 +2421,8 @@ class AIOHM_KB_Core_Init {
                 $model = $mirror_model;
             } else {
                 // Fallback to default provider if no Mirror Mode model is set
-                $default_provider = $settings['default_ai_provider'] ?? 'openai';
-                if (function_exists('aiohm_kb_normalize_wp_ai_provider_id')) {
-                    $default_provider = aiohm_kb_normalize_wp_ai_provider_id($default_provider);
-                }
-                switch ($default_provider) {
-                    case 'gemini':
-                        $model = 'gemini-pro';
-                        break;
-                    case 'claude':
-                        $model = 'claude-3-sonnet';
-                        break;
-                    case 'shareai':
-                        $model = 'shareai-llama4:17b-scout-16e-instruct-fp16';
-                        break;
-                    case 'openai':
-                    default:
-                        $model = 'gpt-3.5-turbo';
-                        break;
-                }
+                $default_provider = aiohm_kb_resolve_ai_provider($settings['default_ai_provider'] ?? '', $settings);
+                $model = aiohm_kb_default_model_for_provider($default_provider, $settings);
             }
             
             $question_prompt = "Based on the following text, what is a likely user question? Only return the question itself, without any preamble.\n\nCONTEXT:\n" . $random_chunk;
@@ -4023,10 +3873,9 @@ class AIOHM_KB_Core_Init {
 
             // Format provider data
             $providers = [
-                'openai' => ['tokens' => 0, 'requests' => 0, 'cost' => '0.00'],
+                'shareai' => ['tokens' => 0, 'requests' => 0, 'cost' => '0.00'],
                 'gemini' => ['tokens' => 0, 'requests' => 0, 'cost' => '0.00'],
-                'claude' => ['tokens' => 0, 'requests' => 0, 'cost' => '0.00'],
-                'shareai' => ['tokens' => 0, 'requests' => 0, 'cost' => '0.00']
+                'ollama' => ['tokens' => 0, 'requests' => 0, 'cost' => '0.00']
             ];
 
             foreach ($provider_stats as $stat) {
@@ -4368,7 +4217,7 @@ class AIOHM_KB_Core_Init {
                 $system_message,
                 $research_prompt,
                 0.3,
-                $settings['muse_mode']['ai_model'] ?? 'gpt-3.5-turbo'
+                $settings['muse_mode']['ai_model'] ?? ''
             );
             
             // Save to conversation if conversation_id exists
@@ -5565,10 +5414,9 @@ class AIOHM_KB_Core_Init {
             
             // Test each configured API
             $apis_to_test = [
-                'openai' => $settings['openai_api_key'] ?? '',
+                'shareai' => aiohm_kb_shareai_available($settings) ? 'connected' : '',
                 'gemini' => $settings['gemini_api_key'] ?? '',
-                'claude' => $settings['claude_api_key'] ?? '',
-                'shareai' => $settings['shareai_api_key'] ?? ''
+                'ollama' => aiohm_kb_ollama_available($settings) ? ($settings['pro_features']['ollama_server_url'] ?? ($settings['private_llm_server_url'] ?? '')) : ''
             ];
             
             foreach ($apis_to_test as $provider => $key_or_url) {
@@ -5588,17 +5436,14 @@ class AIOHM_KB_Core_Init {
                     $ai_client = new AIOHM_KB_AI_GPT_Client($settings);
                     
                     switch ($provider) {
-                        case 'openai':
-                            $test_result = $ai_client->test_api_connection();
+                        case 'shareai':
+                            $test_result = $ai_client->test_shareai_api_connection();
                             break;
                         case 'gemini':
                             $test_result = $ai_client->test_gemini_api_connection();
                             break;
-                        case 'claude':
-                            $test_result = $ai_client->test_claude_api_connection();
-                            break;
-                        case 'shareai':
-                            $test_result = $ai_client->test_shareai_api_connection();
+                        case 'ollama':
+                            $test_result = $ai_client->test_ollama_api_connection();
                             break;
                     }
                     

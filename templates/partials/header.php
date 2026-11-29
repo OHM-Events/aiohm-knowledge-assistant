@@ -38,7 +38,7 @@ if ( function_exists( 'get_current_screen' ) ) {
 			<ul class="aiohm-menu">
 			<li>
 				<a href="<?php echo esc_url( admin_url( 'admin.php?page=aiohm-pro-features' ) ); ?>">
-					<?php esc_html_e( 'Pro Features', 'aiohm-knowledge-assistant' ); ?>
+					<?php esc_html_e( 'Advanced', 'aiohm-knowledge-assistant' ); ?>
 				</a>
 			</li>
 			<li>

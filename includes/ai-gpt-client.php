@@ -1,10 +1,192 @@
 <?php
 /**
  * AI client for multi-provider API requests
- * Handles OpenAI, Google Gemini, Claude, and ShareAI integrations
+ * Handles ShareAI, Google Gemini and Ollama integrations
  */
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
+}
+
+if ( ! function_exists( 'aiohm_kb_ai_provider_ids' ) ) {
+	/**
+	 * The supported AI providers, in display and fallback order.
+	 *
+	 * @return array Provider IDs.
+	 */
+	function aiohm_kb_ai_provider_ids() {
+		return array( 'shareai', 'gemini', 'ollama', 'openai', 'anthropic' );
+	}
+}
+
+if ( ! function_exists( 'aiohm_kb_wp_connector_provider_ids' ) ) {
+	/**
+	 * Providers AIOHM reaches only through WordPress Connectors and the
+	 * WordPress AI Client: their keys live in WordPress, never in AIOHM.
+	 *
+	 * @return array Provider IDs.
+	 */
+	function aiohm_kb_wp_connector_provider_ids() {
+		return array( 'openai', 'anthropic' );
+	}
+}
+
+if ( ! function_exists( 'aiohm_kb_wp_connector_provider_available' ) ) {
+	/**
+	 * A WordPress Connector provider is usable when WordPress has the AI
+	 * Client and the connector has a key.
+	 *
+	 * @param string $provider openai or anthropic.
+	 * @return bool
+	 */
+	function aiohm_kb_wp_connector_provider_available( $provider ) {
+		return function_exists( 'wp_ai_client_prompt' )
+			&& in_array( $provider, aiohm_kb_wp_connector_provider_ids(), true )
+			&& function_exists( 'aiohm_kb_is_wp_ai_connector_configured' )
+			&& aiohm_kb_is_wp_ai_connector_configured( $provider );
+	}
+}
+
+if ( ! function_exists( 'aiohm_kb_shareai_available' ) ) {
+	/**
+	 * ShareAI is usable once the site owner has connected a ShareAI account.
+	 *
+	 * @param array $settings Plugin settings.
+	 * @return bool
+	 */
+	function aiohm_kb_shareai_available( $settings ) {
+		return class_exists( 'AIOHM_KB_ShareAI_Connect' ) && AIOHM_KB_ShareAI_Connect::is_connected();
+	}
+}
+
+if ( ! function_exists( 'aiohm_kb_gemini_available' ) ) {
+	/**
+	 * Gemini is usable with a saved API key or a WordPress Connector key.
+	 *
+	 * @param array $settings Plugin settings.
+	 * @return bool
+	 */
+	function aiohm_kb_gemini_available( $settings ) {
+		return ! empty( $settings['gemini_api_key'] )
+			|| ( function_exists( 'aiohm_kb_is_wp_ai_connector_configured' ) && aiohm_kb_is_wp_ai_connector_configured( 'gemini' ) );
+	}
+}
+
+if ( ! function_exists( 'aiohm_kb_ollama_available' ) ) {
+	/**
+	 * Ollama is usable when it is enabled and has a server URL.
+	 *
+	 * @param array $settings Plugin settings.
+	 * @return bool
+	 */
+	function aiohm_kb_ollama_available( $settings ) {
+		$pro_features = isset( $settings['pro_features'] ) && is_array( $settings['pro_features'] ) ? $settings['pro_features'] : array();
+		$enabled      = ! empty( $pro_features['ollama_enabled'] );
+		$server_url   = $pro_features['ollama_server_url'] ?? ( $settings['private_llm_server_url'] ?? '' );
+		return $enabled && ! empty( $server_url );
+	}
+}
+
+if ( ! function_exists( 'aiohm_kb_ai_provider_available' ) ) {
+	/**
+	 * Check whether a supported provider is set up.
+	 *
+	 * @param string $provider Provider ID.
+	 * @param array  $settings Plugin settings.
+	 * @return bool
+	 */
+	function aiohm_kb_ai_provider_available( $provider, $settings ) {
+		switch ( $provider ) {
+			case 'shareai':
+				return aiohm_kb_shareai_available( $settings );
+			case 'gemini':
+				return aiohm_kb_gemini_available( $settings );
+			case 'ollama':
+				return aiohm_kb_ollama_available( $settings );
+			case 'openai':
+			case 'anthropic':
+				return aiohm_kb_wp_connector_provider_available( $provider );
+			default:
+				return false;
+		}
+	}
+}
+
+if ( ! function_exists( 'aiohm_kb_resolve_ai_provider' ) ) {
+	/**
+	 * Map a stored provider ID to a supported one.
+	 *
+	 * Supported IDs pass through. Anything else, including the removed
+	 * openai, claude and groq providers, becomes the first set-up provider
+	 * of shareai, gemini and ollama, or shareai when none is set up.
+	 *
+	 * @param string $provider Stored provider ID.
+	 * @param array  $settings Plugin settings.
+	 * @return string Supported provider ID.
+	 */
+	function aiohm_kb_resolve_ai_provider( $provider, $settings ) {
+		$provider = is_string( $provider ) ? $provider : '';
+		if ( '' !== $provider && function_exists( 'aiohm_kb_normalize_wp_ai_provider_id' ) ) {
+			$provider = aiohm_kb_normalize_wp_ai_provider_id( $provider );
+		}
+		// Connector providers count only while WordPress still has their key.
+		if ( in_array( $provider, aiohm_kb_ai_provider_ids(), true )
+			&& ( ! in_array( $provider, aiohm_kb_wp_connector_provider_ids(), true ) || aiohm_kb_ai_provider_available( $provider, $settings ) ) ) {
+			return $provider;
+		}
+		foreach ( aiohm_kb_ai_provider_ids() as $candidate ) {
+			if ( aiohm_kb_ai_provider_available( $candidate, $settings ) ) {
+				return $candidate;
+			}
+		}
+		return 'shareai';
+	}
+}
+
+if ( ! function_exists( 'aiohm_kb_default_model_for_provider' ) ) {
+	/**
+	 * The chat model value to send for a provider.
+	 *
+	 * ShareAI uses the shareai_model setting, Gemini the existing Gemini
+	 * model ID, and Ollama the model saved in its own settings.
+	 *
+	 * @param string $provider Provider ID.
+	 * @param array  $settings Plugin settings.
+	 * @return string Model value for AIOHM_KB_AI_GPT_Client::get_chat_completion().
+	 */
+	function aiohm_kb_default_model_for_provider( $provider, $settings ) {
+		switch ( $provider ) {
+			case 'gemini':
+				return 'gemini-pro';
+			case 'ollama':
+				return 'ollama';
+			case 'openai':
+			case 'anthropic':
+				return 'wp-' . $provider;
+			case 'shareai':
+			default:
+				$shareai_model = (string) ( $settings['shareai_model'] ?? '' );
+				if ( '' === $shareai_model ) {
+					$shareai_model = 'deepseek/deepseek-v4-flash';
+				}
+				return 'shareai-' . $shareai_model;
+		}
+	}
+}
+
+if ( ! function_exists( 'aiohm_kb_is_supported_ai_model' ) ) {
+	/**
+	 * Whether a mode model value belongs to a supported provider.
+	 *
+	 * @param string $model Model value.
+	 * @return bool
+	 */
+	function aiohm_kb_is_supported_ai_model( $model ) {
+		$model = (string) $model;
+		return 0 === strpos( $model, 'gemini' )
+			|| 0 === strpos( $model, 'shareai' )
+			|| 0 === strpos( $model, 'ollama' )
+			|| in_array( $model, array( 'wp-openai', 'wp-anthropic' ), true );
+	}
 }
 
 if ( ! function_exists( 'aiohm_kb_normalize_wp_ai_provider_id' ) ) {
@@ -33,20 +215,17 @@ if ( ! function_exists( 'aiohm_kb_normalize_wp_ai_provider_id' ) ) {
 		if ( false !== strpos( $haystack, 'google' ) || false !== strpos( $haystack, 'gemini' ) ) {
 			return 'gemini';
 		}
-		if ( false !== strpos( $haystack, 'anthropic' ) || false !== strpos( $haystack, 'claude' ) ) {
-			return 'claude';
-		}
-		if ( false !== strpos( $haystack, 'openai' ) || false !== strpos( $haystack, 'gpt' ) ) {
-			return 'openai';
-		}
-		if ( false !== strpos( $haystack, 'groq' ) ) {
-			return 'groq';
-		}
 		if ( false !== strpos( $haystack, 'shareai' ) ) {
 			return 'shareai';
 		}
 		if ( false !== strpos( $haystack, 'ollama' ) ) {
 			return 'ollama';
+		}
+		if ( false !== strpos( $haystack, 'anthropic' ) || false !== strpos( $haystack, 'claude' ) ) {
+			return 'anthropic';
+		}
+		if ( false !== strpos( $haystack, 'openai' ) || false !== strpos( $haystack, 'chatgpt' ) ) {
+			return 'openai';
 		}
 
 		return sanitize_key( $provider_id );
@@ -61,26 +240,31 @@ if ( ! function_exists( 'aiohm_kb_get_wp_connector_api_key' ) ) {
 	 * @return string API key if configured, empty string otherwise.
 	 */
 	function aiohm_kb_get_wp_connector_api_key( $provider ) {
-		$provider       = aiohm_kb_normalize_wp_ai_provider_id( $provider );
+		$provider = aiohm_kb_normalize_wp_ai_provider_id( $provider );
+		// AIOHM reads the Google (Gemini), OpenAI and Anthropic connectors.
+		if ( ! in_array( $provider, array( 'gemini', 'openai', 'anthropic' ), true ) ) {
+			return '';
+		}
+
 		$env_names      = array();
 		$constant_names = array();
 		$option_names   = array();
 
 		$defaults = array(
-			'openai' => array(
-				'env'     => array( 'OPENAI_API_KEY' ),
-				'const'   => array( 'OPENAI_API_KEY' ),
-				'options' => array( 'connectors_ai_openai_api_key' ),
-			),
-			'gemini' => array(
+			'gemini'    => array(
 				'env'     => array( 'GOOGLE_API_KEY', 'GEMINI_API_KEY' ),
 				'const'   => array( 'GOOGLE_API_KEY', 'GEMINI_API_KEY' ),
 				'options' => array( 'connectors_ai_google_api_key', 'connectors_ai_gemini_api_key' ),
 			),
-			'claude' => array(
-				'env'     => array( 'ANTHROPIC_API_KEY', 'CLAUDE_API_KEY' ),
-				'const'   => array( 'ANTHROPIC_API_KEY', 'CLAUDE_API_KEY' ),
-				'options' => array( 'connectors_ai_anthropic_api_key', 'connectors_ai_claude_api_key' ),
+			'openai'    => array(
+				'env'     => array( 'OPENAI_API_KEY' ),
+				'const'   => array( 'OPENAI_API_KEY' ),
+				'options' => array( 'connectors_ai_openai_api_key' ),
+			),
+			'anthropic' => array(
+				'env'     => array( 'ANTHROPIC_API_KEY' ),
+				'const'   => array( 'ANTHROPIC_API_KEY' ),
+				'options' => array( 'connectors_ai_anthropic_api_key' ),
 			),
 		);
 
@@ -135,9 +319,9 @@ if ( ! function_exists( 'aiohm_kb_get_wp_connector_api_key' ) ) {
 		$legacy_credentials = get_option( 'wp_ai_client_provider_credentials', array() );
 		if ( is_array( $legacy_credentials ) ) {
 			$legacy_ids = array(
-				'openai' => array( 'openai' ),
-				'gemini' => array( 'google', 'gemini' ),
-				'claude' => array( 'anthropic', 'claude' ),
+				'gemini'    => array( 'google', 'gemini' ),
+				'openai'    => array( 'openai' ),
+				'anthropic' => array( 'anthropic' ),
 			);
 
 			foreach ( $legacy_ids[ $provider ] ?? array() as $legacy_id ) {
@@ -166,11 +350,7 @@ if ( ! function_exists( 'aiohm_kb_is_wp_ai_connector_configured' ) ) {
 class AIOHM_KB_AI_GPT_Client {
 
 	private $settings;
-	private $openai_api_key;
 	private $gemini_api_key;
-	private $claude_api_key;
-	private $shareai_api_key;
-	private $groq_api_key;
 	private $ollama_server_url;
 	private $ollama_model;
 
@@ -180,20 +360,10 @@ class AIOHM_KB_AI_GPT_Client {
 		} else {
 			$this->settings = $settings;
 		}
-		$this->openai_api_key  = $this->settings['openai_api_key'] ?? '';
-		$this->gemini_api_key  = $this->settings['gemini_api_key'] ?? '';
-		$this->claude_api_key  = $this->settings['claude_api_key'] ?? '';
-		if ( empty( $this->openai_api_key ) ) {
-			$this->openai_api_key = aiohm_kb_get_wp_connector_api_key( 'openai' );
-		}
+		$this->gemini_api_key = $this->settings['gemini_api_key'] ?? '';
 		if ( empty( $this->gemini_api_key ) ) {
 			$this->gemini_api_key = aiohm_kb_get_wp_connector_api_key( 'gemini' );
 		}
-		if ( empty( $this->claude_api_key ) ) {
-			$this->claude_api_key = aiohm_kb_get_wp_connector_api_key( 'claude' );
-		}
-		$this->shareai_api_key = $this->settings['shareai_api_key'] ?? '';
-		$this->groq_api_key    = $this->settings['groq_api_key'] ?? '';
 
 		// Ollama settings - check both pro_features and legacy settings
 		if (isset($this->settings['pro_features']['ollama_server_url'])) {
@@ -212,21 +382,15 @@ class AIOHM_KB_AI_GPT_Client {
 	/**
 	 * Check if API key is properly configured for the given provider
 	 *
-	 * @param string $provider The AI provider (openai, gemini, claude, shareai, groq, ollama)
+	 * @param string $provider The AI provider (shareai, gemini, ollama)
 	 * @return bool True if API key is configured
 	 */
 	public function is_api_key_configured( $provider ) {
 		switch ( $provider ) {
-			case 'openai':
-				return ! empty( $this->openai_api_key );
+			case 'shareai':
+				return aiohm_kb_shareai_available( $this->settings );
 			case 'gemini':
 				return ! empty( $this->gemini_api_key );
-			case 'claude':
-				return ! empty( $this->claude_api_key );
-			case 'shareai':
-				return ! empty( $this->shareai_api_key );
-			case 'groq':
-				return ! empty( $this->groq_api_key );
 			case 'ollama':
 				return ! empty( $this->ollama_server_url );
 			default:
@@ -370,9 +534,9 @@ class AIOHM_KB_AI_GPT_Client {
 	private function sanitize_for_log( $data ) {
 		if ( is_string( $data ) ) {
 			$patterns = array(
-				'/sk-[a-zA-Z0-9_-]{20,}/'                => 'OPENAI_API_KEY_HIDDEN',
-				'/pk-[a-zA-Z0-9_-]{20,}/'                => 'OPENAI_PUBLIC_KEY_HIDDEN',
-				'/sk-ant-[a-zA-Z0-9_-]{90,}/'            => 'CLAUDE_API_KEY_HIDDEN',
+				'/sk-[a-zA-Z0-9_-]{20,}/'                => 'SECRET_KEY_HIDDEN',
+				'/pk-[a-zA-Z0-9_-]{20,}/'                => 'PUBLIC_KEY_HIDDEN',
+				'/sk-ant-[a-zA-Z0-9_-]{90,}/'            => 'SECRET_KEY_HIDDEN',
 				'/AIza[a-zA-Z0-9_-]{35}/'                => 'GEMINI_API_KEY_HIDDEN',
 				'/[a-zA-Z0-9_-]{32,}/'                   => 'POTENTIAL_API_KEY_HIDDEN',
 				'/"(api[_-]?key|apikey|key|token|secret)"\s*:\s*"[^"]{10,}"/' => '"$1":"API_KEY_HIDDEN"',
@@ -410,46 +574,20 @@ class AIOHM_KB_AI_GPT_Client {
 			$text = $text . ' This is a short content item that provides basic information.';
 		}
 
-		$provider = $this->settings['default_ai_provider'] ?? 'openai';
+		$provider = aiohm_kb_resolve_ai_provider( $this->settings['default_ai_provider'] ?? '', $this->settings );
 
 		switch ( $provider ) {
 			case 'gemini':
 				return $this->generate_gemini_embeddings( $text );
-			case 'claude':
-				return $this->generate_claude_embeddings( $text );
-			case 'shareai':
-				return $this->generate_shareai_embeddings( $text );
 			case 'ollama':
 				return $this->generate_ollama_embeddings( $text );
 			case 'openai':
+			case 'anthropic':
+				// Connector providers run chat only; search uses keywords.
+				throw new Exception( 'This AI provider is used for chat only. Search uses keywords.' );
+			case 'shareai':
 			default:
-				return $this->generate_openai_embeddings( $text );
-		}
-	}
-
-	private function generate_openai_embeddings( $text ) {
-		if ( empty( $this->openai_api_key ) ) {
-			throw new Exception( 'OpenAI API key is required for embeddings.' );
-		}
-
-		$url  = 'https://api.openai.com/v1/embeddings';
-		$data = array(
-			'model' => 'text-embedding-ada-002',
-			'input' => $this->sanitize_text_for_json( $text ),
-		);
-
-		$body = json_encode( $data );
-		if ( $body === false ) {
-			throw new Exception( 'Failed to JSON-encode embedding request. Content may contain invalid characters.' );
-		}
-
-		$response = $this->make_http_request( $url, $body, 'openai' );
-
-		if ( isset( $response['data'][0]['embedding'] ) ) {
-			return $response['data'][0]['embedding'];
-		} else {
-			$error_message = $response['error']['message'] ?? 'Invalid embedding response from OpenAI API.';
-			throw new Exception( esc_html( $error_message ) );
+				return $this->generate_shareai_embeddings( $text );
 		}
 	}
 
@@ -482,46 +620,96 @@ class AIOHM_KB_AI_GPT_Client {
 		}
 	}
 
-	private function generate_claude_embeddings( $text ) {
-		// Claude API does not currently have a dedicated embedding endpoint.
-		// This functionality is not supported.
-		throw new Exception( 'Claude does not support embeddings. Please select a different provider for embedding generation.' );
-	}
-
 	private function generate_shareai_embeddings( $text ) {
+		// A connected ShareAI account can embed; a pasted API key cannot.
+		if ( class_exists( 'AIOHM_KB_ShareAI_Connect' ) && AIOHM_KB_ShareAI_Connect::is_connected() ) {
+			if ( ! $this->has_shareai_consent() ) {
+				throw new Exception( 'ShareAI service requires user consent. Please enable it in Settings and review our Terms of Service.' );
+			}
+			$embedding_model = (string) ( $this->settings['shareai_embedding_model'] ?? '' );
+			if ( '' !== $embedding_model ) {
+				return AIOHM_KB_ShareAI_Connect::embedding( $text, $embedding_model );
+			}
+			// No ShareAI embedding model chosen: keep searching with the
+			// provider that built the existing knowledge base vectors.
+			$previous = (string) ( $this->settings['shareai_previous_provider'] ?? '' );
+			if ( in_array( $previous, array( 'gemini', 'ollama' ), true ) ) {
+				$settings                        = $this->settings;
+				$settings['default_ai_provider'] = $previous;
+				$client                          = new self( $settings );
+				return $client->generate_embeddings( $text );
+			}
+			throw new Exception( 'Choose a ShareAI embedding model in the AIOHM settings, or switch to a provider that supports embeddings.' );
+		}
+
 		// ShareAI API does not currently have a dedicated embedding endpoint.
 		// This functionality is not supported.
 		throw new Exception( 'ShareAI does not support embeddings. Please select a different provider for embedding generation.' );
 	}
 
 
-	public function get_chat_completion( $system_message, $user_message, $temperature = 0.7, $model = 'gpt-3.5-turbo' ) {
-		$default_provider = $this->settings['default_ai_provider'] ?? 'openai';
-		if ( function_exists( 'aiohm_kb_normalize_wp_ai_provider_id' ) ) {
-			$default_provider = aiohm_kb_normalize_wp_ai_provider_id( $default_provider );
+	public function get_chat_completion( $system_message, $user_message, $temperature = 0.7, $model = '' ) {
+		$model    = (string) $model;
+		$provider = aiohm_kb_resolve_ai_provider( $this->settings['default_ai_provider'] ?? '', $this->settings );
+
+		// An explicit model for a supported provider wins. Any other value,
+		// including models of removed providers, uses the default provider.
+		if ( 0 === strpos( $model, 'gemini' ) ) {
+			$provider = 'gemini';
+		} elseif ( 0 === strpos( $model, 'shareai' ) ) {
+			$provider = 'shareai';
+		} elseif ( 0 === strpos( $model, 'ollama' ) ) {
+			$provider = 'ollama';
+		} elseif ( in_array( $model, array( 'wp-openai', 'wp-anthropic' ), true ) ) {
+			$provider = substr( $model, 3 );
 		}
 
-		if ( strpos( $model, 'gemini' ) === 0 || ( ( empty( $model ) || 'gpt-3.5-turbo' === $model ) && ( 'gemini' === $default_provider || 'google' === $default_provider ) ) ) {
-			return $this->get_gemini_chat_completion( $system_message, $user_message, $temperature, $model );
+		switch ( $provider ) {
+			case 'openai':
+			case 'anthropic':
+				return $this->get_wp_connector_chat_completion( $provider, $system_message, $user_message, $temperature );
+			case 'gemini':
+				return $this->get_gemini_chat_completion( $system_message, $user_message, $temperature, $model );
+			case 'ollama':
+				return $this->get_ollama_chat_completion( $system_message, $user_message, $temperature, $model );
+			case 'shareai':
+			default:
+				return $this->get_shareai_chat_completion( $system_message, $user_message, $temperature, $model );
+		}
+	}
+
+	/**
+	 * Chat through the WordPress AI Client with a provider set up in
+	 * Settings > Connectors. WordPress holds the key and picks the model.
+	 *
+	 * @param string $provider openai or anthropic.
+	 * @throws Exception When the provider is not connected or the request fails.
+	 */
+	private function get_wp_connector_chat_completion( $provider, $system_message, $user_message, $temperature ) {
+		if ( empty( $this->settings['external_api_consent'] ) ) {
+			throw new Exception( esc_html__( 'External API calls require user consent. Please enable this option in settings.', 'aiohm-knowledge-assistant' ) );
+		}
+		if ( ! aiohm_kb_wp_connector_provider_available( $provider ) ) {
+			throw new Exception( esc_html__( 'Add this provider in Settings > Connectors in WordPress, or choose another AI provider in the AIOHM settings.', 'aiohm-knowledge-assistant' ) );
+		}
+		if ( ! $this->check_rate_limit( $provider ) ) {
+			throw new Exception( esc_html__( 'AI rate limit exceeded. Please try again later.', 'aiohm-knowledge-assistant' ) );
 		}
 
-		if ( strpos( $model, 'claude' ) === 0 || ( ( empty( $model ) || 'gpt-3.5-turbo' === $model ) && ( 'claude' === $default_provider || 'anthropic' === $default_provider ) ) ) {
-			return $this->get_claude_chat_completion( $system_message, $user_message, $temperature, $model );
-		}
+		$text = wp_ai_client_prompt( (string) $user_message )
+			->using_provider( $provider )
+			->using_system_instruction( (string) $system_message )
+			->using_temperature( (float) $temperature )
+			->generate_text();
 
-		if ( strpos( $model, 'groq' ) === 0 || ( ( empty( $model ) || 'gpt-3.5-turbo' === $model ) && 'groq' === $default_provider ) ) {
-			return $this->get_groq_chat_completion( $system_message, $user_message, $temperature, $model );
+		if ( is_wp_error( $text ) ) {
+			throw new Exception( esc_html( $this->get_safe_error_message( $text->get_error_message(), 'openai' === $provider ? 'OpenAI' : 'Anthropic' ) ) );
 		}
-
-		if ( strpos( $model, 'shareai' ) === 0 || $default_provider === 'shareai' ) {
-			return $this->get_shareai_chat_completion( $system_message, $user_message, $temperature, $model );
+		$text = (string) $text;
+		if ( class_exists( 'AIOHM_KB_Core_Init' ) ) {
+			AIOHM_KB_Core_Init::log_ai_usage( $provider, intval( ( strlen( $system_message ) + strlen( $user_message ) + strlen( $text ) ) / 4 ), 0 );
 		}
-
-		if ( $model === 'ollama' || $default_provider === 'ollama' ) {
-			return $this->get_ollama_chat_completion( $system_message, $user_message, $temperature, $model );
-		}
-
-		return $this->get_openai_chat_completion( $system_message, $user_message, $temperature, $model );
+		return $text;
 	}
 
 	private function get_gemini_chat_completion( $system_message, $user_message, $temperature, $model ) {
@@ -577,264 +765,26 @@ class AIOHM_KB_AI_GPT_Client {
 		}
 	}
 
-	private function get_claude_chat_completion( $system_message, $user_message, $temperature, $model ) {
-		if ( empty( $this->claude_api_key ) ) {
-			throw new Exception( 'Claude API key is required for chat completions.' );
-		}
-
-		$claude_model_map = array(
-			'claude-3-sonnet' => 'claude-3-sonnet-20240229',
-			'claude-3-haiku'  => 'claude-3-haiku-20240307',
-			'claude-3-opus'   => 'claude-3-opus-20240229',
-		);
-
-		$actual_model = $claude_model_map[ $model ] ?? 'claude-3-sonnet-20240229';
-		$url          = 'https://api.anthropic.com/v1/messages';
-
-		$data = array(
-			'model'       => $actual_model,
-			'max_tokens'  => 4000,
-			'temperature' => floatval( $temperature ),
-			'system'      => $this->sanitize_text_for_json( $system_message ),
-			'messages'    => array(
-				array(
-					'role'    => 'user',
-					'content' => $this->sanitize_text_for_json( $user_message ),
-				),
-			),
-		);
-
-		$body = json_encode( $data );
-		if ( $body === false ) {
-			throw new Exception( 'Failed to JSON-encode chat request.' );
-		}
-
-		$response = $this->make_http_request( $url, $body, 'claude' );
-
-		if ( isset( $response['content'][0]['text'] ) ) {
-			$content          = $response['content'][0]['text'];
-			$estimated_tokens = ( strlen( $system_message ) + strlen( $user_message ) + strlen( $content ) ) / 4;
-			if ( class_exists( 'AIOHM_KB_Core_Init' ) ) {
-				AIOHM_KB_Core_Init::log_ai_usage( 'claude', intval( $estimated_tokens ), 0 );
-			}
-			return $content;
-		} else {
-			$error_message = $response['error']['message'] ?? 'Invalid chat response from Claude API.';
-			throw new Exception( esc_html( $this->get_safe_error_message( $error_message, 'Claude' ) ) );
-		}
-	}
-
 	private function get_shareai_chat_completion( $system_message, $user_message, $temperature, $model ) {
 		// WordPress.org compliance: Check for ShareAI consent
 		if ( ! $this->has_shareai_consent() ) {
 			throw new Exception( 'ShareAI service requires user consent. Please enable it in Settings and review our Terms of Service.' );
 		}
 
-		if ( empty( $this->shareai_api_key ) ) {
-			throw new Exception( 'ShareAI API key is required for chat completions.' );
-		}
-
-		if ( ! $this->check_rate_limit( 'shareai' ) ) {
-			throw new Exception( 'ShareAI API rate limit exceeded. Please try again later.' );
-		}
-
-		$shareai_model = $this->settings['shareai_model'] ?? 'llama4:17b-scout-16e-instruct-fp16';
-		if ( strpos( $model, 'shareai-' ) === 0 ) {
-			$shareai_model = str_replace( 'shareai-', '', $model );
-		}
-
-		$url = 'https://api.shareai.now/api/v1/chat/completions';
-
-		$combined_message = $system_message . "\n\n" . 'User question: ' . $user_message;
-
-		$data = array(
-			'model'       => $shareai_model,
-			'messages'    => array(
-				array(
-					'role'    => 'user',
-					'content' => $this->sanitize_text_for_json( $combined_message ),
-				),
-			),
-			'temperature' => floatval( $temperature ),
-			'max_tokens'  => 4000,
-		);
-
-		$body = json_encode( $data );
-		if ( $body === false ) {
-			throw new Exception( 'Failed to JSON-encode chat request.' );
-		}
-
-		try {
-			$response = $this->make_http_request( $url, $body, 'shareai' );
-		} catch ( Exception $e ) {
-			throw new Exception( esc_html( $this->get_safe_error_message( $e->getMessage(), 'ShareAI' ) ) );
-		}
-
-		if ( isset( $response['choices'][0]['message']['content'] ) ) {
-			$content          = $response['choices'][0]['message']['content'];
-			$estimated_tokens = ( strlen( $combined_message ) + strlen( $content ) ) / 4;
-			if ( class_exists( 'AIOHM_KB_Core_Init' ) ) {
-				AIOHM_KB_Core_Init::log_ai_usage( 'shareai', intval( $estimated_tokens ), 0 );
+		// ShareAI runs on the owner's connected account and wallet (AIOHM's
+		// builder plan). There is no pasted API key route.
+		if ( class_exists( 'AIOHM_KB_ShareAI_Connect' ) && AIOHM_KB_ShareAI_Connect::is_connected() ) {
+			if ( ! $this->check_rate_limit( 'shareai' ) ) {
+				throw new Exception( 'ShareAI API rate limit exceeded. Please try again later.' );
 			}
-			return $content;
-		} elseif ( isset( $response['message'] ) ) {
-			$message = $response['message'];
-
-			$final_content = '';
-			if ( is_string( $message ) ) {
-				$decoded = json_decode( $message, true );
-				if ( $decoded !== null && isset( $decoded['content'] ) ) {
-					$final_content = $decoded['content'];
-				} else {
-					$final_content = $message;
-				}
-			} elseif ( is_array( $message ) && isset( $message['content'] ) ) {
-				$final_content = $message['content'];
-			} else {
-				$final_content = is_string( $message ) ? $message : json_encode( $message );
+			$connected_model = (string) ( $this->settings['shareai_model'] ?? '' );
+			if ( strpos( $model, 'shareai-' ) === 0 ) {
+				$connected_model = str_replace( 'shareai-', '', $model );
 			}
-
-			$estimated_tokens = ( strlen( $combined_message ) + strlen( $final_content ) ) / 4;
-			if ( class_exists( 'AIOHM_KB_Core_Init' ) ) {
-				AIOHM_KB_Core_Init::log_ai_usage( 'shareai', intval( $estimated_tokens ), 0 );
-			}
-			return $final_content;
-		} elseif ( isset( $response['response'] ) ) {
-			$content          = $response['response'];
-			$estimated_tokens = ( strlen( $combined_message ) + strlen( $content ) ) / 4;
-			if ( class_exists( 'AIOHM_KB_Core_Init' ) ) {
-				AIOHM_KB_Core_Init::log_ai_usage( 'shareai', intval( $estimated_tokens ), 0 );
-			}
-			return $content;
-		} elseif ( isset( $response['content'] ) ) {
-			$content          = $response['content'];
-			$estimated_tokens = ( strlen( $combined_message ) + strlen( $content ) ) / 4;
-			if ( class_exists( 'AIOHM_KB_Core_Init' ) ) {
-				AIOHM_KB_Core_Init::log_ai_usage( 'shareai', intval( $estimated_tokens ), 0 );
-			}
-			return $content;
-		} elseif ( isset( $response['text'] ) ) {
-			$content          = $response['text'];
-			$estimated_tokens = ( strlen( $combined_message ) + strlen( $content ) ) / 4;
-			if ( class_exists( 'AIOHM_KB_Core_Init' ) ) {
-				AIOHM_KB_Core_Init::log_ai_usage( 'shareai', intval( $estimated_tokens ), 0 );
-			}
-			return $content;
-		} elseif ( isset( $response['data']['text'] ) ) {
-			$content          = $response['data']['text'];
-			$estimated_tokens = ( strlen( $combined_message ) + strlen( $content ) ) / 4;
-			if ( class_exists( 'AIOHM_KB_Core_Init' ) ) {
-				AIOHM_KB_Core_Init::log_ai_usage( 'shareai', intval( $estimated_tokens ), 0 );
-			}
-			return $content;
-		} else {
-			$error_message = $response['error']['message'] ?? 'Invalid chat response from ShareAI API.';
-			throw new Exception( esc_html( $error_message ) );
-		}
-	}
-
-	private function get_groq_chat_completion( $system_message, $user_message, $temperature, $model ) {
-		if ( empty( $this->groq_api_key ) ) {
-			throw new Exception( 'Groq API key is required for chat completions.' );
+			return AIOHM_KB_ShareAI_Connect::chat( $system_message, $user_message, $temperature, $connected_model );
 		}
 
-		// Map UI model names to actual Groq API model names
-		$groq_model_map = array(
-			'groq-llama-3.3-70b-versatile' => 'llama-3.3-70b-versatile',
-			'groq-llama-3.1-70b-versatile' => 'llama-3.3-70b-versatile', // Fallback for deprecated model
-		);
-		$actual_model = $groq_model_map[ $model ] ?? 'llama-3.3-70b-versatile';
-
-		$url  = 'https://api.groq.com/openai/v1/chat/completions';
-		$data = array(
-			'model'       => $actual_model,
-			'messages'    => array(
-				array(
-					'role'    => 'system',
-					'content' => $this->sanitize_text_for_json( $system_message ),
-				),
-				array(
-					'role'    => 'user',
-					'content' => $this->sanitize_text_for_json( $user_message ),
-				),
-			),
-			'temperature' => floatval( $temperature ),
-		);
-
-		$body = json_encode( $data );
-		if ( $body === false ) {
-			throw new Exception( 'Failed to JSON-encode chat request.' );
-		}
-
-		$response = $this->make_http_request( $url, $body, 'groq' );
-
-		if ( isset( $response['choices'][0]['message']['content'] ) ) {
-			$content       = $response['choices'][0]['message']['content'];
-			$total_tokens  = $response['usage']['total_tokens'] ?? 0;
-
-			// Log usage for Groq
-			if ( $total_tokens > 0 ) {
-				AIOHM_KB_Core_Init::log_ai_usage( 'groq', intval( $total_tokens ), 0 );
-			}
-			return $content;
-		} else {
-			$error_message = $response['error']['message'] ?? 'Invalid chat response from Groq API.';
-			throw new Exception( esc_html( $error_message ) );
-		}
-	}
-
-	private function get_openai_chat_completion( $system_message, $user_message, $temperature, $model ) {
-		if ( empty( $this->openai_api_key ) ) {
-			throw new Exception( 'OpenAI API key is required for chat completions.' );
-		}
-
-		$url  = 'https://api.openai.com/v1/chat/completions';
-		$data = array(
-			'model'       => $model,
-			'messages'    => array(
-				array(
-					'role'    => 'system',
-					'content' => $this->sanitize_text_for_json( $system_message ),
-				),
-				array(
-					'role'    => 'user',
-					'content' => $this->sanitize_text_for_json( $user_message ),
-				),
-			),
-			'temperature' => floatval( $temperature ),
-		);
-
-		$body = json_encode( $data );
-		if ( $body === false ) {
-			throw new Exception( 'Failed to JSON-encode chat request.' );
-		}
-
-		$response = $this->make_http_request( $url, $body, 'openai' );
-
-		if ( isset( $response['choices'][0]['message']['content'] ) ) {
-			$content       = $response['choices'][0]['message']['content'];
-			$tokens_used   = $response['usage']['total_tokens'] ?? intval( ( strlen( $system_message ) + strlen( $user_message ) + strlen( $content ) ) / 4 );
-			$cost_estimate = $this->estimate_openai_cost( $model, $tokens_used );
-			if ( class_exists( 'AIOHM_KB_Core_Init' ) ) {
-				AIOHM_KB_Core_Init::log_ai_usage( 'openai', $tokens_used, $cost_estimate );
-			}
-			return $content;
-		} else {
-			$error_message = $response['error']['message'] ?? 'Invalid chat response from OpenAI API.';
-			throw new Exception( esc_html( $error_message ) );
-		}
-	}
-
-	private function estimate_openai_cost( $model, $tokens ) {
-		$pricing = array(
-			'gpt-4'             => 0.03,
-			'gpt-4-turbo'       => 0.01,
-			'gpt-3.5-turbo'     => 0.002,
-			'gpt-3.5-turbo-16k' => 0.004,
-		);
-
-		$rate = $pricing[ $model ] ?? 0.002;
-		return ( $tokens / 1000000 ) * $rate;
+		throw new Exception( 'Connect ShareAI in the AIOHM settings to use ShareAI.' );
 	}
 
 	private function make_http_request( $url, $body, $api_type ) {
@@ -843,17 +793,8 @@ class AIOHM_KB_AI_GPT_Client {
 		}
 
 		$headers = array( 'Content-Type' => 'application/json' );
-		if ( $api_type === 'openai' ) {
-			$headers['Authorization'] = 'Bearer ' . $this->openai_api_key;
-		} elseif ( $api_type === 'gemini' ) {
+		if ( $api_type === 'gemini' ) {
 			$headers['x-goog-api-key'] = $this->gemini_api_key;
-		} elseif ( $api_type === 'claude' ) {
-			$headers['Authorization']     = 'Bearer ' . $this->claude_api_key;
-			$headers['anthropic-version'] = '2023-06-01';
-		} elseif ( $api_type === 'groq' ) {
-			$headers['Authorization'] = 'Bearer ' . $this->groq_api_key;
-		} elseif ( $api_type === 'shareai' ) {
-			$headers['Authorization'] = 'Bearer ' . $this->shareai_api_key;
 		}
 
 		$response = wp_remote_post(
@@ -954,15 +895,21 @@ class AIOHM_KB_AI_GPT_Client {
 		}
 	}
 
-	public function test_claude_api_connection() {
-		if ( empty( $this->claude_api_key ) ) {
+	/**
+	 * Check the connected ShareAI account: a valid access token (refreshed when
+	 * needed) means the connection works.
+	 *
+	 * @return array{success: bool, error?: string}
+	 */
+	public function test_shareai_api_connection() {
+		if ( ! class_exists( 'AIOHM_KB_ShareAI_Connect' ) || ! AIOHM_KB_ShareAI_Connect::is_connected() ) {
 			return array(
 				'success' => false,
-				'error'   => 'Claude API key is missing.',
+				'error'   => 'ShareAI is not connected. Click Connect ShareAI in the AIOHM settings.',
 			);
 		}
 		try {
-			$this->get_chat_completion( 'Test prompt', "Say 'hello'.", 0.5, 'claude-3-sonnet' );
+			AIOHM_KB_ShareAI_Connect::access_token();
 			return array( 'success' => true );
 		} catch ( Exception $e ) {
 			return array(
@@ -972,370 +919,13 @@ class AIOHM_KB_AI_GPT_Client {
 		}
 	}
 
-	public function test_shareai_api_connection() {
-		// WordPress.org compliance: Check for ShareAI consent
-		if ( ! $this->has_shareai_consent() ) {
-			return array(
-				'success' => false,
-				'error'   => 'ShareAI service requires user consent. Please enable it in Settings.',
-			);
-		}
-
-		if ( empty( $this->shareai_api_key ) ) {
-			return array(
-				'success' => false,
-				'error'   => 'ShareAI API key is missing.',
-			);
-		}
-
-		// Check if this looks like a base64 encoded string (which would be wrong)
-		if ( strlen( $this->shareai_api_key ) > 200 && preg_match( '/^[A-Za-z0-9+\/=]+$/', $this->shareai_api_key ) ) {
-		}
-
-		// Check if key has any unusual characters that might indicate corruption
-		if ( preg_match( '/[^A-Za-z0-9\-_.]/', $this->shareai_api_key ) ) {
-		}
-
-		// First test basic connectivity without auth
-		$basic_test = wp_remote_get( 'https://api.shareai.now/api/v1/', array( 'timeout' => 10 ) );
-		if ( is_wp_error( $basic_test ) ) {
-		} else {
-		}
-
-		// Use the key info endpoint to test connection without consuming tokens
-		$key_info_url = 'https://api.shareai.now/api/v1/iam/key/info';
-
-		try {
-			$response = wp_remote_get(
-				$key_info_url,
-				array(
-					'headers' => array(
-						'Content-Type'  => 'application/json',
-						'Authorization' => 'Bearer ' . $this->shareai_api_key,
-					),
-					'timeout' => 30,
-				)
-			);
-
-			if ( is_wp_error( $response ) ) {
-				return array(
-					'success' => false,
-					'error'   => 'Connection error: ' . $response->get_error_message(),
-				);
-			}
-
-			$response_code = wp_remote_retrieve_response_code( $response );
-			$response_body = wp_remote_retrieve_body( $response );
-
-			if ( $response_code !== 200 ) {
-				// If key info endpoint fails, fall back to minimal chat test
-				return $this->test_shareai_fallback_connection();
-			}
-
-			$decoded = json_decode( $response_body, true );
-			if ( $decoded === null ) {
-				return $this->test_shareai_fallback_connection();
-			}
-
-			// Check for valid key info response and extract usage information
-			$usage_info = $this->extract_shareai_usage_from_response( $decoded );
-
-			if ( isset( $decoded['valid'] ) && $decoded['valid'] === true ) {
-				$message = 'ShareAI connection successful - API key is valid';
-				if ( $usage_info['has_usage'] ) {
-					$message .= sprintf(
-						' | Tokens used: %d | Requests: %d',
-						$usage_info['tokens_used'],
-						$usage_info['requests_made']
-					);
-					if ( $usage_info['quota_remaining'] !== null ) {
-						$message .= sprintf( ' | Quota remaining: %s', $usage_info['quota_remaining'] );
-					}
-				}
-				return array(
-					'success'  => true,
-					'message'  => $message,
-					'key_info' => $decoded,
-					'usage'    => $usage_info,
-				);
-			} elseif ( isset( $decoded['status'] ) && $decoded['status'] === 'active' ) {
-				$message = 'ShareAI connection successful - API key is active';
-				if ( $usage_info['has_usage'] ) {
-					$message .= sprintf(
-						' | Tokens used: %d | Requests: %d',
-						$usage_info['tokens_used'],
-						$usage_info['requests_made']
-					);
-				}
-				return array(
-					'success'  => true,
-					'message'  => $message,
-					'key_info' => $decoded,
-					'usage'    => $usage_info,
-				);
-			} elseif ( isset( $decoded['keyId'] ) || isset( $decoded['key_id'] ) || isset( $decoded['id'] ) ) {
-				// Key info returned some identifier, consider it successful
-				$message = 'ShareAI connection successful - Key info retrieved';
-				if ( $usage_info['has_usage'] ) {
-					$message .= sprintf(
-						' | Tokens used: %d | Requests: %d',
-						$usage_info['tokens_used'],
-						$usage_info['requests_made']
-					);
-				}
-				return array(
-					'success'  => true,
-					'message'  => $message,
-					'key_info' => $decoded,
-					'usage'    => $usage_info,
-				);
-			} elseif ( isset( $decoded['error'] ) ) {
-				return array(
-					'success' => false,
-					'error'   => 'ShareAI API Error: ' . $decoded['error'],
-				);
-			} else {
-				// If key info doesn't work as expected, fall back to minimal chat test
-				return $this->test_shareai_fallback_connection();
-			}
-		} catch ( Exception $e ) {
-			return array(
-				'success' => false,
-				'error'   => 'Connection test failed: ' . $e->getMessage(),
-			);
-		}
-	}
-
-	/**
-	 * Extract usage information from ShareAI API response
-	 *
-	 * @param array $decoded The decoded API response
-	 * @return array Usage information
-	 */
-	private function extract_shareai_usage_from_response( $decoded ) {
-		$usage_info = array(
-			'has_usage'       => false,
-			'tokens_used'     => 0,
-			'requests_made'   => 0,
-			'quota_remaining' => null,
-			'quota_limit'     => null,
-			'reset_date'      => null,
-		);
-
-		// Parse different possible response formats for usage data
-		if ( isset( $decoded['usage'] ) ) {
-			$usage                         = $decoded['usage'];
-			$usage_info['has_usage']       = true;
-			$usage_info['tokens_used']     = $usage['tokens'] ?? $usage['total_tokens'] ?? 0;
-			$usage_info['requests_made']   = $usage['requests'] ?? $usage['total_requests'] ?? 0;
-			$usage_info['quota_remaining'] = $usage['remaining'] ?? $usage['quota_remaining'] ?? null;
-			$usage_info['quota_limit']     = $usage['limit'] ?? $usage['quota_limit'] ?? null;
-			$usage_info['reset_date']      = $usage['reset_date'] ?? $usage['quota_reset'] ?? null;
-		} elseif ( isset( $decoded['tokens'] ) || isset( $decoded['requests'] ) ) {
-			// Direct usage fields in root
-			$usage_info['has_usage']       = true;
-			$usage_info['tokens_used']     = $decoded['tokens'] ?? $decoded['total_tokens'] ?? 0;
-			$usage_info['requests_made']   = $decoded['requests'] ?? $decoded['total_requests'] ?? 0;
-			$usage_info['quota_remaining'] = $decoded['remaining'] ?? $decoded['quota_remaining'] ?? null;
-			$usage_info['quota_limit']     = $decoded['limit'] ?? $decoded['quota_limit'] ?? null;
-		}
-
-		return $usage_info;
-	}
-
-	private function test_shareai_fallback_connection() {
-
-		// Fallback to minimal chat test if key info endpoint doesn't work
-		$test_url       = 'https://api.shareai.now/api/v1/chat/completions';
-		$selected_model = $this->settings['shareai_model'] ?? 'llama4:17b-scout-16e-instruct-fp16';
-
-		$test_data = array(
-			'model'      => $selected_model,
-			'messages'   => array(
-				array(
-					'role'    => 'user',
-					'content' => 'Hi',
-				),
-			),
-			'max_tokens' => 10, // Minimal tokens to reduce consumption
-		);
-
-		try {
-			$response = wp_remote_post(
-				$test_url,
-				array(
-					'headers' => array(
-						'Content-Type'  => 'application/json',
-						'Authorization' => 'Bearer ' . $this->shareai_api_key,
-					),
-					'body'    => json_encode( $test_data ),
-					'timeout' => 30,
-				)
-			);
-
-			if ( is_wp_error( $response ) ) {
-				return array(
-					'success' => false,
-					'error'   => 'Connection error: ' . $response->get_error_message(),
-				);
-			}
-
-			$response_code = wp_remote_retrieve_response_code( $response );
-			$response_body = wp_remote_retrieve_body( $response );
-
-			if ( $response_code !== 200 ) {
-				return array(
-					'success' => false,
-					'error'   => 'HTTP ' . $response_code . ': ' . $response_body,
-				);
-			}
-
-			$decoded = json_decode( $response_body, true );
-			if ( $decoded === null ) {
-				return array(
-					'success' => false,
-					'error'   => 'Invalid JSON response: ' . json_last_error_msg(),
-				);
-			}
-
-			// Check for any valid response format
-			if ( isset( $decoded['choices'][0]['message']['content'] ) ||
-				isset( $decoded['message'] ) ||
-				isset( $decoded['response'] ) ||
-				isset( $decoded['content'] ) ||
-				isset( $decoded['text'] ) ) {
-				return array(
-					'success' => true,
-					'message' => 'ShareAI connection successful (fallback test)',
-				);
-			} else {
-				return array(
-					'success' => true,
-					'message' => 'ShareAI connection successful (unknown format)',
-				);
-			}
-		} catch ( Exception $e ) {
-			return array(
-				'success' => false,
-				'error'   => 'Fallback connection test failed: ' . $e->getMessage(),
-			);
-		}
-	}
-
-	/**
-	 * Get ShareAI usage information without consuming tokens
-	 *
-	 * @return array Usage information or error
-	 */
-	public function get_shareai_usage_info() {
-		if ( empty( $this->shareai_api_key ) ) {
-			return array(
-				'success' => false,
-				'error'   => 'ShareAI API key is missing.',
-			);
-		}
-
-		$key_info_url = 'https://api.shareai.now/api/v1/iam/key/info';
-
-		try {
-			$response = wp_remote_get(
-				$key_info_url,
-				array(
-					'headers' => array(
-						'Content-Type'  => 'application/json',
-						'Authorization' => 'Bearer ' . $this->shareai_api_key,
-					),
-					'timeout' => 30,
-				)
-			);
-
-			if ( is_wp_error( $response ) ) {
-				return array(
-					'success' => false,
-					'error'   => 'Connection error: ' . $response->get_error_message(),
-				);
-			}
-
-			$response_code = wp_remote_retrieve_response_code( $response );
-			$response_body = wp_remote_retrieve_body( $response );
-
-			if ( $response_code !== 200 ) {
-				return array(
-					'success' => false,
-					'error'   => 'HTTP ' . $response_code . ': ' . $response_body,
-				);
-			}
-
-			$decoded = json_decode( $response_body, true );
-			if ( $decoded === null ) {
-				return array(
-					'success' => false,
-					'error'   => 'Invalid JSON response: ' . json_last_error_msg(),
-				);
-			}
-
-			// Extract usage information from the response
-			$usage_info = array(
-				'success'         => true,
-				'tokens_used'     => 0,
-				'requests_made'   => 0,
-				'quota_remaining' => null,
-				'quota_limit'     => null,
-				'reset_date'      => null,
-			);
-
-			// Parse different possible response formats for usage data
-			if ( isset( $decoded['usage'] ) ) {
-				$usage                         = $decoded['usage'];
-				$usage_info['tokens_used']     = $usage['tokens'] ?? $usage['total_tokens'] ?? 0;
-				$usage_info['requests_made']   = $usage['requests'] ?? $usage['total_requests'] ?? 0;
-				$usage_info['quota_remaining'] = $usage['remaining'] ?? $usage['quota_remaining'] ?? null;
-				$usage_info['quota_limit']     = $usage['limit'] ?? $usage['quota_limit'] ?? null;
-				$usage_info['reset_date']      = $usage['reset_date'] ?? $usage['quota_reset'] ?? null;
-			} elseif ( isset( $decoded['tokens'] ) || isset( $decoded['requests'] ) ) {
-				// Direct usage fields in root
-				$usage_info['tokens_used']     = $decoded['tokens'] ?? $decoded['total_tokens'] ?? 0;
-				$usage_info['requests_made']   = $decoded['requests'] ?? $decoded['total_requests'] ?? 0;
-				$usage_info['quota_remaining'] = $decoded['remaining'] ?? $decoded['quota_remaining'] ?? null;
-				$usage_info['quota_limit']     = $decoded['limit'] ?? $decoded['quota_limit'] ?? null;
-			}
-
-			$usage_info['raw_response'] = $decoded;
-
-			return $usage_info;
-
-		} catch ( Exception $e ) {
-			return array(
-				'success' => false,
-				'error'   => 'Failed to get usage info: ' . $e->getMessage(),
-			);
-		}
-	}
-
-
 	/**
 	 * Get the current AI provider based on settings
 	 *
 	 * @return string Current provider name
 	 */
 	public function get_current_provider() {
-		$provider = $this->settings['default_ai_provider'] ?? ($this->settings['ai_provider'] ?? 'openai');
-		if ( function_exists( 'aiohm_kb_normalize_wp_ai_provider_id' ) ) {
-			$provider = aiohm_kb_normalize_wp_ai_provider_id( $provider );
-		}
-
-		// Map old provider names to current ones
-		$provider_mapping = array(
-			'gpt'       => 'openai',
-			'openai'    => 'openai',
-			'gemini'    => 'google',
-			'google'    => 'google',
-			'claude'    => 'anthropic',
-			'anthropic' => 'anthropic',
-			'shareai'   => 'shareai',
-		);
-
-		return $provider_mapping[ $provider ] ?? 'openai';
+		return aiohm_kb_resolve_ai_provider( $this->settings['default_ai_provider'] ?? ( $this->settings['ai_provider'] ?? '' ), $this->settings );
 	}
 
 	/**
@@ -1353,96 +943,14 @@ class AIOHM_KB_AI_GPT_Client {
 		// Use appropriate model based on provider
 		if ( ! $model ) {
 			$provider = $this->get_current_provider();
-			switch ( $provider ) {
-				case 'openai':
-					$model = 'gpt-4';
-					break;
-				case 'gemini':
-				case 'google':
-					$model = 'gemini-2.5-flash';
-					break;
-				case 'anthropic':
-					$model = 'claude-3-sonnet-20240229';
-					break;
-				default:
-					$model = 'gemini-2.5-flash';
+			if ( 'gemini' === $provider ) {
+				$model = 'gemini-2.5-flash';
+			} else {
+				$model = aiohm_kb_default_model_for_provider( $provider, $this->settings );
 			}
 		}
 
 		return $this->get_chat_completion( '', $prompt, $temperature, $model );
-	}
-
-	/**
-	 * Test Groq API connection
-	 *
-	 * @return array Result with success status and message
-	 */
-	public function test_groq_api_connection() {
-		if ( empty( $this->groq_api_key ) ) {
-			return array(
-				'success' => false,
-				'error'   => 'Groq API key is missing.',
-			);
-		}
-
-		try {
-			// Use a simple direct API call for testing
-			$url = 'https://api.groq.com/openai/v1/chat/completions';
-
-			$data = array(
-				'model' => 'llama-3.3-70b-versatile',
-				'messages' => array(
-					array( 'role' => 'user', 'content' => 'Say hello in one word' ),
-				),
-				'max_tokens' => 5,
-			);
-
-			$response = wp_remote_post(
-				$url,
-				array(
-					'headers' => array(
-						'Content-Type'  => 'application/json',
-						'Authorization' => 'Bearer ' . $this->groq_api_key,
-					),
-					'body'    => json_encode( $data ),
-					'timeout' => 30,
-				)
-			);
-
-			if ( is_wp_error( $response ) ) {
-				return array(
-					'success' => false,
-					'error'   => 'Connection error: ' . $response->get_error_message(),
-				);
-			}
-
-			$status_code = wp_remote_retrieve_response_code( $response );
-			$body        = wp_remote_retrieve_body( $response );
-
-			if ( $status_code === 200 ) {
-				$decoded = json_decode( $body, true );
-				if ( isset( $decoded['choices'] ) && ! empty( $decoded['choices'] ) ) {
-					return array(
-						'success' => true,
-						'message' => 'Groq connection successful!',
-					);
-				}
-			}
-
-			$decoded = json_decode( $body, true );
-			$error_message = $decoded['error']['message'] ?? 'Unknown API error';
-
-			return array(
-				'success' => false,
-				'error'   => $error_message,
-			);
-
-		} catch ( Exception $e ) {
-			return array(
-				'success' => false,
-				'error'   => 'Connection test failed: ' . $e->getMessage(),
-			);
-		}
 	}
 
 	/**
@@ -1459,9 +967,9 @@ class AIOHM_KB_AI_GPT_Client {
 		$provider = $this->get_current_provider();
 
 		// Future implementation would handle direct file uploads to:
-		// - OpenAI's file upload API
+		// - ShareAI document models
 		// - Gemini's document processing
-		// - Claude's document analysis
+		// - Local Ollama vision models
 
 		throw new Exception( 'Direct file processing not yet implemented. Use text extraction approach.' );
 	}
@@ -1573,4 +1081,34 @@ class AIOHM_KB_AI_GPT_Client {
 			return array( 'success' => false, 'error' => 'Failed to connect: ' . $e->getMessage() );
 		}
 	}
+}
+
+if ( ! function_exists( 'aiohm_kb_no_provider_notice' ) ) {
+	/**
+	 * Tell administrators when no AI provider is usable, so a site that relied
+	 * on a removed key (OpenAI, Claude, Groq or a pasted ShareAI key) does not
+	 * go quiet without a word. Shown on the AIOHM screens, the Dashboard and
+	 * the Plugins screen, and only while nothing is set up.
+	 */
+	function aiohm_kb_no_provider_notice() {
+		if ( ! current_user_can( 'manage_options' ) || ! function_exists( 'get_current_screen' ) ) {
+			return;
+		}
+		$screen = get_current_screen();
+		$id     = $screen ? (string) $screen->id : '';
+		if ( false === strpos( $id, 'aiohm' ) && ! in_array( $id, array( 'dashboard', 'plugins' ), true ) ) {
+			return;
+		}
+		$settings = class_exists( 'AIOHM_KB_Assistant' ) ? AIOHM_KB_Assistant::get_settings() : array();
+		foreach ( aiohm_kb_ai_provider_ids() as $provider ) {
+			if ( aiohm_kb_ai_provider_available( $provider, $settings ) ) {
+				return;
+			}
+		}
+		$settings_url = admin_url( 'admin.php?page=aiohm-settings#aiohm-shareai-connect' );
+		echo '<div class="notice notice-warning"><p><strong>' . esc_html__( 'AIOHM Knowledge Assistant has no AI provider yet, so the assistant cannot answer.', 'aiohm-knowledge-assistant' ) . '</strong> ';
+		echo esc_html__( 'Connect ShareAI, set up a local Ollama server, or add OpenAI, Anthropic or Google in Settings > Connectors.', 'aiohm-knowledge-assistant' );
+		echo ' <a href="' . esc_url( $settings_url ) . '">' . esc_html__( 'Open AIOHM settings', 'aiohm-knowledge-assistant' ) . '</a></p></div>';
+	}
+	add_action( 'admin_notices', 'aiohm_kb_no_provider_notice' );
 }

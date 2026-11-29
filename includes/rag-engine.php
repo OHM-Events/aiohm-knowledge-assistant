@@ -52,6 +52,45 @@ class AIOHM_KB_RAG_Engine {
 		return $table_name;
 	}
 
+	/**
+	 * An embedding for the text, or null when no provider can embed right now
+	 * (for example ShareAI without an embedding model and no Gemini or Ollama).
+	 * Entries without a vector are still stored and found by full-text search.
+	 *
+	 * @param AIOHM_KB_AI_GPT_Client $ai_client Client to ask.
+	 * @param string                 $text      Text to embed.
+	 * @return array|null
+	 */
+	private function try_embedding( $ai_client, $text ) {
+		try {
+			$vector = $ai_client->generate_embeddings( $text );
+		} catch ( Exception $e ) {
+			return null;
+		}
+		return ( is_array( $vector ) && ! empty( $vector ) ) ? $vector : null;
+	}
+
+	/**
+	 * Cosine similarity, or null when the vectors cannot be compared (missing,
+	 * or built by a different embedding model with another dimension).
+	 *
+	 * @param array      $query_vector Query embedding.
+	 * @param array|null $vector       Stored embedding.
+	 * @return float|null
+	 */
+	private function cosine_similarity( $query_vector, $vector ) {
+		if ( ! is_array( $vector ) || count( $vector ) !== count( $query_vector ) ) {
+			return null;
+		}
+		$dot_product = array_sum( array_map( fn( $a, $b ) => $a * $b, $query_vector, $vector ) );
+		$mag_a       = sqrt( array_sum( array_map( fn( $a ) => $a * $a, $query_vector ) ) );
+		$mag_b       = sqrt( array_sum( array_map( fn( $b ) => $b * $b, $vector ) ) );
+		if ( $mag_a <= 0 || $mag_b <= 0 ) {
+			return null;
+		}
+		return $dot_product / ( $mag_a * $mag_b );
+	}
+
 	public function add_entry( $content, $content_type, $title, $metadata = array(), $user_id = 0, $is_public = 0, $attachment_id = 0 ) {
 		$settings      = AIOHM_KB_Assistant::get_settings();
 		$chunk_size    = $settings['chunk_size'] ?? 1000;
@@ -103,11 +142,8 @@ class AIOHM_KB_RAG_Engine {
 
 		$successful_inserts = 0;
 		foreach ( $chunks as $chunk_index => $chunk ) {
-			$embedding = $ai_client->generate_embeddings( $chunk );
-
-			if ( ! $embedding || empty( $embedding ) ) {
-				continue; // Skip chunks that fail embedding generation
-			}
+			// No embedding provider: keep the chunk, full-text search finds it.
+			$embedding = $this->try_embedding( $ai_client, $chunk );
 
 			$chunk_metadata = array_merge( $metadata, array(
 				'chunk_index' => $chunk_index,
@@ -120,7 +156,7 @@ class AIOHM_KB_RAG_Engine {
 				'content_type' => $content_type,
 				'title'        => $title,
 				'content'      => $chunk,
-				'vector_data'  => json_encode( $embedding ),
+				'vector_data'  => null === $embedding ? null : json_encode( $embedding ),
 				'metadata'     => json_encode( $chunk_metadata ),
 				'is_public'    => $is_public,
 			);
@@ -196,11 +232,8 @@ class AIOHM_KB_RAG_Engine {
 		$user_id    = $attachment->post_author;
 
 		$ai_client = new AIOHM_KB_AI_GPT_Client();
-		$embedding = $ai_client->generate_embeddings( $chunk );
-
-		if ( ! $embedding || empty( $embedding ) ) {
-			throw new Exception( 'Failed to generate embeddings.' );
-		}
+		// No embedding provider: keep the chunk, full-text search finds it.
+		$embedding = $this->try_embedding( $ai_client, $chunk );
 
 		$metadata = array(
 			'chunk_index'   => $chunk_index,
@@ -215,7 +248,7 @@ class AIOHM_KB_RAG_Engine {
 			'content_type' => get_post_mime_type( $attachment_id ),
 			'title'        => $title,
 			'content'      => $chunk,
-			'vector_data'  => json_encode( $embedding ),
+			'vector_data'  => null === $embedding ? null : json_encode( $embedding ),
 			'metadata'     => json_encode( $metadata ),
 			'is_public'    => 0,
 		);
@@ -281,7 +314,7 @@ class AIOHM_KB_RAG_Engine {
 
 			$system_message_key = ( $scope === 'private' ) ? 'system_prompt' : 'qa_system_message';
 			$system_message     = $ai_settings[ $system_message_key ] ?? 'You are a helpful assistant.';
-			$model_name         = $ai_settings['ai_model'] ?? 'gpt-3.5-turbo';
+			$model_name         = $ai_settings['ai_model'] ?? '';
 			$temperature        = $ai_settings['temperature'] ?? 0.7;
 
 			$enriched_user_message = "Here is some context to help you answer:\n\n---\n\n{$context}\n\n---\n\nBased on that context, please answer the following question:\n\n{$query_text}";
@@ -464,13 +497,37 @@ class AIOHM_KB_RAG_Engine {
 			return $this->filter_public_context_entries( $cached_result, true );
 		}
 
-		$ai_client       = new AIOHM_KB_AI_GPT_Client();
-		$query_embedding = $ai_client->generate_embeddings( $query_text );
+		// No embedding provider right now (for example ShareAI without
+		// embeddings and no Gemini key): rank by full-text relevance below.
+		$query_embedding = $this->try_embedding( new AIOHM_KB_AI_GPT_Client(), $query_text );
 
 		$keywords = preg_replace( '/[^a-z0-9\s]/i', '', strtolower( $query_text ) );
 
 		$table_name = $this->table_name;
 		$safe_table = $this->get_safe_table_name( $wpdb->prefix . 'aiohm_vector_entries' );
+
+		// Without an embedding, full-text relevance is the ranking.
+		if ( null === $query_embedding ) {
+			if ( '' === trim( $keywords ) ) {
+				return array();
+			}
+			$keyword_rows = $wpdb->get_results(
+				$wpdb->prepare(
+					'SELECT id, title, content, content_type, metadata, vector_data FROM `' . esc_sql( $safe_table ) . '` WHERE user_id = 0 AND is_public = 1 AND MATCH(content) AGAINST(%s IN NATURAL LANGUAGE MODE) LIMIT %d',
+					trim( $keywords ),
+					(int) $limit
+				),
+				ARRAY_A
+			); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$keyword_hits = array();
+			foreach ( $this->filter_public_context_entries( (array) $keyword_rows ) as $entry ) {
+				$keyword_hits[] = array(
+					'score' => null,
+					'entry' => $entry,
+				);
+			}
+			return $keyword_hits;
+		}
 
 		if ( ! empty( trim( $keywords ) ) ) {
 			$search_query         = trim( $keywords );
@@ -570,21 +627,21 @@ class AIOHM_KB_RAG_Engine {
 			}
 		}
 
+		if ( null === $query_embedding ) {
+			return array();
+		}
+
 		// Recheck persisted visibility even for cached candidates, so revocation is immediate.
 		$pre_filtered_entries = $this->filter_public_context_entries( $pre_filtered_entries );
 		$similarities = array();
 		foreach ( $pre_filtered_entries as $entry ) {
-			$vector = json_decode( $entry['vector_data'], true );
-			if ( is_array( $vector ) ) {
-				$dot_product = array_sum( array_map( fn( $a, $b ) => $a * $b, $query_embedding, $vector ) );
-				$mag_a       = sqrt( array_sum( array_map( fn( $a ) => $a * $a, $query_embedding ) ) );
-				$mag_b       = sqrt( array_sum( array_map( fn( $b ) => $b * $b, $vector ) ) );
-				if ( $mag_a > 0 && $mag_b > 0 ) {
-					$similarities[] = array(
-						'score' => $dot_product / ( $mag_a * $mag_b ),
-						'entry' => $entry,
-					);
-				}
+			$vector = ! empty( $entry['vector_data'] ) ? json_decode( $entry['vector_data'], true ) : null;
+			$score  = $this->cosine_similarity( $query_embedding, $vector );
+			if ( null !== $score ) {
+				$similarities[] = array(
+					'score' => $score,
+					'entry' => $entry,
+				);
 			}
 		}
 		usort( $similarities, fn( $a, $b ) => $b['score'] <=> $a['score'] );
@@ -1121,13 +1178,37 @@ class AIOHM_KB_RAG_Engine {
 
 	public function find_context_for_user( $query_text, $user_id, $limit = 5 ) {
 		global $wpdb;
-		$ai_client       = new AIOHM_KB_AI_GPT_Client();
-		$query_embedding = $ai_client->generate_embeddings( $query_text );
+		$query_embedding = $this->try_embedding( new AIOHM_KB_AI_GPT_Client(), $query_text );
         // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
 		// User context search query requires direct database access for vector similarity operations
 
 		// Validate table name for security
 		$safe_table = $this->get_safe_table_name( $wpdb->prefix . 'aiohm_vector_entries' );
+
+		// Without an embedding, full-text relevance is the ranking.
+		if ( null === $query_embedding ) {
+			$keywords = trim( preg_replace( '/[^\p{L}\p{N}\s]/u', ' ', (string) $query_text ) );
+			if ( '' === $keywords ) {
+				return array();
+			}
+			$keyword_rows = $wpdb->get_results(
+				$wpdb->prepare(
+					'SELECT id, title, content, content_type, metadata, vector_data FROM `' . esc_sql( $safe_table ) . '` WHERE ( user_id = 0 OR user_id = %d ) AND MATCH(content) AGAINST(%s IN NATURAL LANGUAGE MODE) LIMIT %d',
+					$user_id,
+					$keywords,
+					(int) $limit
+				),
+				ARRAY_A
+			);
+			$keyword_hits = array();
+			foreach ( (array) $keyword_rows as $entry ) {
+				$keyword_hits[] = array(
+					'score' => null,
+					'entry' => $entry,
+				);
+			}
+			return $keyword_hits;
+		}
 
 		$all_entries = $wpdb->get_results(
 			$wpdb->prepare(
@@ -1140,16 +1221,12 @@ class AIOHM_KB_RAG_Engine {
 		$similarities = array();
 		foreach ( $all_entries as $entry ) {
 			$vector = ! empty( $entry['vector_data'] ) ? json_decode( $entry['vector_data'], true ) : null;
-			if ( is_array( $vector ) ) {
-				$dot_product = array_sum( array_map( fn( $a, $b ) => $a * $b, $query_embedding, $vector ) );
-				$mag_a       = sqrt( array_sum( array_map( fn( $a ) => $a * $a, $query_embedding ) ) );
-				$mag_b       = sqrt( array_sum( array_map( fn( $b ) => $b * $b, $vector ) ) );
-				if ( $mag_a > 0 && $mag_b > 0 ) {
-					$similarities[] = array(
-						'score' => $dot_product / ( $mag_a * $mag_b ),
-						'entry' => $entry,
-					);
-				}
+			$score  = $this->cosine_similarity( $query_embedding, $vector );
+			if ( null !== $score ) {
+				$similarities[] = array(
+					'score' => $score,
+					'entry' => $entry,
+				);
 			}
 		}
 		usort( $similarities, fn( $a, $b ) => $b['score'] <=> $a['score'] );

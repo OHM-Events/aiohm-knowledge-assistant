@@ -39,7 +39,7 @@ $aiohm_mcp_require_https = $aiohm_settings['mcp_require_https'] ?? $aiohm_pro_se
 ?>
 
 <div class="wrap aiohm-settings-page">
-	<h1><?php esc_html_e( 'Pro Features - Private Knowledge Hub', 'aiohm-knowledge-assistant' ); ?></h1>
+	<h1><?php esc_html_e( 'Advanced: Private Knowledge Hub', 'aiohm-knowledge-assistant' ); ?></h1>
 	<p class="page-description"><?php esc_html_e( 'Advanced settings for local AI processing, MCP integration, and private knowledge hub functionality.', 'aiohm-knowledge-assistant' ); ?></p>
 
 	<div id="aiohm-admin-notice" class="notice is-dismissible aiohm-hidden" tabindex="-1" role="alert" aria-live="polite">
@@ -280,7 +280,7 @@ $aiohm_mcp_require_https = $aiohm_settings['mcp_require_https'] ?? $aiohm_pro_se
 								<tr>
 									<th scope="row"><?php esc_html_e('Token Name', 'aiohm-knowledge-assistant'); ?></th>
 									<td>
-										<input type="text" name="token_name" placeholder="<?php esc_attr_e('e.g., Mobile App, Claude Desktop', 'aiohm-knowledge-assistant'); ?>" required maxlength="255" class="regular-text">
+										<input type="text" name="token_name" placeholder="<?php esc_attr_e('e.g., Mobile app, desktop MCP client', 'aiohm-knowledge-assistant'); ?>" required maxlength="255" class="regular-text">
 										<p class="description"><?php esc_html_e('A descriptive name to identify this token', 'aiohm-knowledge-assistant'); ?></p>
 									</td>
 								</tr>
@@ -338,7 +338,7 @@ $aiohm_mcp_require_https = $aiohm_settings['mcp_require_https'] ?? $aiohm_pro_se
 		<!-- Single Save Button -->
 		<div class="aiohm-save-section">
 			<p class="submit">
-				<input type="submit" name="submit" id="submit" class="button button-primary button-large" value="<?php esc_attr_e( 'Save All Pro Features Settings', 'aiohm-knowledge-assistant' ); ?>">
+				<input type="submit" name="submit" id="submit" class="button button-primary button-large" value="<?php esc_attr_e( 'Save All Advanced Settings', 'aiohm-knowledge-assistant' ); ?>">
 			</p>
 		</div>
 	</form>
@@ -547,7 +547,7 @@ jQuery(document).ready(function($) {
 			data: formData + '&action=aiohm_save_pro_features',
 			success: function(response) {
 				console.log('AJAX response:', response);
-				$('#submit').prop('disabled', false).val('<?php esc_attr_e( 'Save All Pro Features Settings', 'aiohm-knowledge-assistant' ); ?>');
+				$('#submit').prop('disabled', false).val('<?php esc_attr_e( 'Save All Advanced Settings', 'aiohm-knowledge-assistant' ); ?>');
 				
 				if (response.success) {
 					$('#aiohm-admin-notice').removeClass('notice-error notice-info').addClass('notice-success').find('p').text('Settings saved successfully.');
@@ -572,7 +572,7 @@ jQuery(document).ready(function($) {
 			},
 			error: function(xhr, status, error) {
 				console.error('AJAX error:', xhr, status, error);
-				$('#submit').prop('disabled', false).val('<?php esc_attr_e( 'Save All Pro Features Settings', 'aiohm-knowledge-assistant' ); ?>');
+				$('#submit').prop('disabled', false).val('<?php esc_attr_e( 'Save All Advanced Settings', 'aiohm-knowledge-assistant' ); ?>');
 				$('#aiohm-admin-notice').removeClass('notice-success notice-info').addClass('notice-error').find('p').text('Save failed: ' + error);
 			}
 		});

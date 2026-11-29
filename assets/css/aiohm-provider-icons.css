@@ -11,25 +11,16 @@
 	margin: 15px 0;
 }
 
-/* 6-Column Grid Layout for all providers */
+/* 3-column grid layout for all providers */
 .aiohm-provider-grid {
 	display: grid;
-	grid-template-columns: repeat(6, 1fr);
+	/* Tiles share one row and wrap only when the box runs out of room. */
+	grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+	/* Its row is a flex container: take the full width, or the grid shrinks to one tile. */
+	flex: 1 1 100%;
+	width: 100%;
 	gap: 12px;
 	margin: 15px 0;
-}
-
-
-@media (max-width: 1400px) {
-	.aiohm-provider-grid {
-		grid-template-columns: repeat(3, 1fr);
-	}
-}
-
-@media (max-width: 1000px) {
-	.aiohm-provider-grid {
-		grid-template-columns: repeat(2, 1fr);
-	}
 }
 
 @media (max-width: 768px) {
@@ -124,18 +115,8 @@
 }
 
 /* Provider-specific icon styling */
-.aiohm-provider-option[data-provider="openai"] .aiohm-provider-icon {
-	border-radius: 8px;
-	overflow: hidden;
-}
-
 .aiohm-provider-option[data-provider="google"] .aiohm-provider-icon {
 	border-radius: 50%;
-	overflow: hidden;
-}
-
-.aiohm-provider-option[data-provider="anthropic"] .aiohm-provider-icon {
-	border-radius: 8px;
 	overflow: hidden;
 }
 
@@ -326,4 +307,8 @@
 .aiohm-save-default-provider:focus {
 	outline: 2px solid #667eea;
 	outline-offset: 2px;
+}
+/* The official ShareAI icon carries its own corners; rounding it would crop them. */
+.aiohm-provider-icon img[src*="shareai-icon"] {
+	border-radius: 0;
 }

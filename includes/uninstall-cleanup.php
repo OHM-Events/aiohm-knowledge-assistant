@@ -12,6 +12,9 @@ if (!defined('ABSPATH')) {
  */
 function aiohm_kb_uninstall_cleanup()
 {
+    // ShareAI tokens never outlive the plugin, whatever the data setting.
+    aiohm_kb_uninstall_shareai();
+
     // Check if user wants to delete data on uninstall
     $settings = get_option("aiohm_kb_settings", []);
     $delete_data =
@@ -91,4 +94,37 @@ function aiohm_kb_uninstall_cleanup()
 
     // Clear any cached data
     wp_cache_flush();
+}
+
+/**
+ * Revoke the ShareAI grant and delete its tokens. The plugin's classes are
+ * not loaded during uninstall, so the token is decrypted here with the same
+ * key the plugin used to encrypt it.
+ */
+function aiohm_kb_uninstall_shareai()
+{
+    $data = get_option("aiohm_kb_shareai_connection", []);
+    if (is_array($data) && function_exists("openssl_decrypt")) {
+        $key = wp_hash(SECURE_AUTH_KEY . LOGGED_IN_KEY);
+        foreach (["refresh_token", "access_token"] as $type) {
+            $raw = base64_decode((string) ($data[$type] ?? ""), true);
+            if ($raw === false || strlen($raw) < 17) {
+                continue;
+            }
+            $token = openssl_decrypt(substr($raw, 16), "AES-256-CBC", $key, 0, substr($raw, 0, 16));
+            if (is_string($token) && $token !== "") {
+                wp_remote_post("https://auth.shareai.now/oauth/revoke", [
+                    "timeout" => 10,
+                    "body" => [
+                        "token" => $token,
+                        "token_type_hint" => $type,
+                        "client_id" => defined("AIOHM_KB_SHAREAI_CLIENT_ID") ? AIOHM_KB_SHAREAI_CLIENT_ID : "90bd7595f6bb64f73a28dc18e96b7a6d",
+                    ],
+                ]);
+            }
+        }
+    }
+    delete_option("aiohm_kb_shareai_connection");
+    delete_option("aiohm_kb_shareai_refresh_lock");
+    delete_option("aiohm_kb_shareai_daily_usage");
 }

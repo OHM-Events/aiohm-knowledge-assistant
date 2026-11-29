@@ -115,11 +115,7 @@ jQuery(document).ready(function($){
 
         // Map key types to setting names
         const settingMap = {
-            'shareai': 'shareai_api_key',
-            'openai': 'openai_api_key',
             'gemini': 'gemini_api_key',
-            'claude': 'claude_api_key',
-            'groq': 'groq_api_key',
             'ollama': 'private_llm_server_url'
         };
 
@@ -321,7 +317,7 @@ jQuery(document).ready(function($){
         $('#estimated-cost').text('$' + (data.estimated_cost || '0.00'));
         
         // Update breakdown table
-        const providers = ['openai', 'gemini', 'claude', 'shareai'];
+        const providers = ['shareai', 'gemini', 'ollama'];
         providers.forEach(provider => {
             const providerData = data.providers?.[provider] || {};
             $('#' + provider + '-tokens').text(formatNumber(providerData.tokens || 0));

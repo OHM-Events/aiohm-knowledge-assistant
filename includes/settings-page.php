@@ -159,7 +159,7 @@ class AIOHM_KB_Settings_Page {
 		add_submenu_page( 'aiohm-knowledge-assistant', 'Muse Mode', 'Muse Mode', 'manage_options', 'aiohm-muse-mode', array( $this, 'render_muse_mode_page' ) );
 
 		// Pro Features tab (shows upgrade notice in FREE, full features in PRO)
-		add_submenu_page( 'aiohm-knowledge-assistant', 'Pro Features', 'Pro Features', 'manage_options', 'aiohm-pro-features', array( $this, 'render_pro_features_page' ) );
+		add_submenu_page( 'aiohm-knowledge-assistant', __( 'Advanced', 'aiohm-knowledge-assistant' ), __( 'Advanced', 'aiohm-knowledge-assistant' ), 'manage_options', 'aiohm-pro-features', array( $this, 'render_pro_features_page' ) );
 
 		// Get Help page
 		add_submenu_page( 'aiohm-knowledge-assistant', 'Get Help', 'Get Help', 'manage_options', 'aiohm-get-help', array( $this, 'render_help_page' ) );
@@ -988,7 +988,7 @@ class AIOHM_KB_Settings_Page {
 				? aiohm_kb_normalize_wp_ai_provider_id( $setting_value )
 				: sanitize_key( $setting_value );
 
-			if ( ! in_array( $setting_value, array( 'shareai', 'openai', 'claude', 'gemini', 'groq', 'ollama' ), true ) ) {
+			if ( ! in_array( $setting_value, aiohm_kb_ai_provider_ids(), true ) ) {
 				wp_send_json_error( 'Invalid AI provider selected' );
 				return;
 			}
@@ -1092,7 +1092,7 @@ class AIOHM_KB_Settings_Page {
 		$sanitized    = is_array( $old_settings ) ? $old_settings : array();
 
 		// Sanitize API keys and encrypt them for storage
-		$api_keys = array( 'openai_api_key', 'gemini_api_key', 'claude_api_key' );
+		$api_keys = array( 'gemini_api_key' );
 		foreach ( $api_keys as $field ) {
 			if ( isset( $input[ $field ] ) ) {
 				$sanitized_key = sanitize_text_field( trim( $input[ $field ] ) );
@@ -1109,9 +1109,14 @@ class AIOHM_KB_Settings_Page {
 			}
 		}
 
-		// ShareAI API key and model are handled via AJAX, but sanitize if submitted with main form
-		if ( isset( $input['shareai_api_key'] ) ) {
-			$sanitized['shareai_api_key'] = sanitize_text_field( trim( $input['shareai_api_key'] ) );
+		// Connect ShareAI choices (saved from the ShareAI card).
+		foreach ( array( 'shareai_model', 'shareai_embedding_model', 'shareai_previous_provider' ) as $field ) {
+			if ( isset( $input[ $field ] ) ) {
+				$sanitized[ $field ] = sanitize_text_field( trim( (string) $input[ $field ] ) );
+			}
+		}
+		if ( isset( $input['shareai_daily_cap'] ) ) {
+			$sanitized['shareai_daily_cap'] = absint( $input['shareai_daily_cap'] );
 		}
 
 		// Sanitize other text fields
@@ -1127,7 +1132,7 @@ class AIOHM_KB_Settings_Page {
 			$provider = function_exists( 'aiohm_kb_normalize_wp_ai_provider_id' )
 				? aiohm_kb_normalize_wp_ai_provider_id( $input['default_ai_provider'] )
 				: sanitize_key( $input['default_ai_provider'] );
-			if ( in_array( $provider, array( 'shareai', 'openai', 'claude', 'gemini', 'groq', 'ollama' ), true ) ) {
+			if ( in_array( $provider, aiohm_kb_ai_provider_ids(), true ) ) {
 				$sanitized['default_ai_provider'] = $provider;
 			}
 		}
@@ -1201,13 +1206,13 @@ class AIOHM_KB_Settings_Page {
 			$system_prompt = isset( $muse_settings['system_prompt'] ) ? wp_kses_post( $muse_settings['system_prompt'] ) : 'You are a helpful creative assistant.';
 			$temperature = floatval( $muse_settings['temperature'] ?? 0.7 );
 			$assistant_name = $muse_settings['assistant_name'] ?? 'Muse';
-			$ai_model = $muse_settings['ai_model'] ?? 'gpt-3.5-turbo';
+			$ai_model = $muse_settings['ai_model'] ?? '';
 			
 			// Initialize AI client
 			$ai_client = new AIOHM_KB_AI_GPT_Client( $all_settings );
 			
 			// Check if any AI provider is configured
-			$providers = array( 'openai', 'gemini', 'claude', 'groq', 'shareai' );
+			$providers = aiohm_kb_ai_provider_ids();
 			$has_api_key = false;
 			foreach ( $providers as $provider ) {
 				if ( $ai_client->is_api_key_configured( $provider ) ) {

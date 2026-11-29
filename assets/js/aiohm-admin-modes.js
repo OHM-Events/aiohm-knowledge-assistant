@@ -399,95 +399,6 @@ jQuery(document).ready(function($) {
         const targetInput = $btn.data('target');
         const apiValue = $('#' + targetInput).val();
         
-        // Special handling for ShareAI - save both API key and model
-        if (apiType === 'shareai') {
-            const selectedModel = $('#shareai_model').val();
-            
-            if (!apiValue.trim()) {
-                showAdminNotice('Please enter an API key before saving.', 'warning');
-                return;
-            }
-            
-            if (!selectedModel) {
-                showAdminNotice('Please select a model before saving.', 'warning');
-                return;
-            }
-            
-            // Disable button and show loading state
-            $btn.prop('disabled', true).text('Saving...');
-            
-            // Save API key first, then model
-            let apiSaveCompleted = false;
-            let modelSaveCompleted = false;
-            let apiSaveSuccess = false;
-            let modelSaveSuccess = false;
-            let apiSaveMessage = '';
-            let modelSaveMessage = '';
-            
-            function checkBothSavesComplete() {
-                if (apiSaveCompleted && modelSaveCompleted) {
-                    // Re-enable button and restore original text
-                    $btn.prop('disabled', false).text(originalText);
-                    
-                    if (apiSaveSuccess && modelSaveSuccess) {
-                        // Success state
-                        $btn.addClass('success');
-                        showAdminNotice('ShareAI settings saved successfully!', 'success');
-                        
-                        // Now display the model information
-                        updateModelInfo(selectedModel);
-                        
-                        // Reset button state after 2 seconds
-                        setTimeout(function() {
-                            $btn.removeClass('success');
-                        }, 2000);
-                    } else {
-                        const errorMessages = [];
-                        if (!apiSaveSuccess) errorMessages.push(apiSaveMessage);
-                        if (!modelSaveSuccess) errorMessages.push(modelSaveMessage);
-                        showAdminNotice('Error: ' + errorMessages.join(', '), 'error');
-                    }
-                }
-            }
-            
-            // Save API key
-            $.post(config.ajax_url, {
-                action: 'aiohm_save_individual_api_key',
-                nonce: config.nonce || $('#aiohm_nonce').val() || $('[name*="nonce"]').val(),
-                api_type: 'shareai',
-                setting_name: 'shareai_api_key',
-                api_value: apiValue
-            }).done(function(response) {
-                apiSaveSuccess = response.success;
-                apiSaveMessage = response.data?.message || 'Could not save API key';
-            }).fail(function() {
-                apiSaveSuccess = false;
-                apiSaveMessage = 'Server error saving API key';
-            }).always(function() {
-                apiSaveCompleted = true;
-                checkBothSavesComplete();
-            });
-            
-            // Save model selection
-            $.post(config.ajax_url, {
-                action: 'aiohm_save_individual_api_key',
-                nonce: config.nonce || $('#aiohm_nonce').val() || $('[name*="nonce"]').val(),
-                api_type: 'shareai_model',
-                setting_name: 'shareai_model',
-                api_value: selectedModel
-            }).done(function(response) {
-                modelSaveSuccess = response.success;
-                modelSaveMessage = response.data?.message || 'Could not save model';
-            }).fail(function() {
-                modelSaveSuccess = false;
-                modelSaveMessage = 'Server error saving model';
-            }).always(function() {
-                modelSaveCompleted = true;
-                checkBothSavesComplete();
-            });
-            
-            return; // Exit early for ShareAI
-        }
         
         // Standard handling for other API providers
         if (!apiValue.trim()) {
@@ -501,14 +412,8 @@ jQuery(document).ready(function($) {
         // Build the setting name based on API type
         let settingName;
         switch(apiType) {
-            case 'openai':
-                settingName = 'openai_api_key';
-                break;
             case 'gemini':
                 settingName = 'gemini_api_key';
-                break;
-            case 'claude':
-                settingName = 'claude_api_key';
                 break;
             case 'ollama':
                 settingName = 'private_llm_server_url';
